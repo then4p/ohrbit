@@ -5,13 +5,13 @@ plugins {
 }
 
 android {
-    namespace = "com.example.audiobookorbit"
+    namespace = "com.ohrbit.app"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.audiobookorbit"
+        applicationId = "com.ohrbit.app"
         minSdk = 31
         targetSdk = 37
         versionCode = 1

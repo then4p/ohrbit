@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.AudioBookOrbit" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.Ohrbit" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/splash_background</item>
     </style>
 
-    <style name="Theme.AudioBookOrbit.Starting" parent="Theme.SplashScreen">
+    <style name="Theme.Ohrbit.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <item name="windowSplashScreenIconBackgroundColor">@color/ic_launcher_background</item>
-        <item name="postSplashScreenTheme">@style/Theme.AudioBookOrbit</item>
+        <item name="postSplashScreenTheme">@style/Theme.Ohrbit</item>
     </style>
 </resources>

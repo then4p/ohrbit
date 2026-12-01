@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AudioBookOrbit"
+rootProject.name = "Ohrbit"
 include(":app")
