@@ -3,9 +3,10 @@
 #   make server-up      generate test books, start a local BookOrbit, create the admin and library
 #   make books          (re)generate missing test audiobooks
 #   make scan           rescan the library after adding books
-#   make server-down    stop the server (data is kept)
+#   make server-down    stop the server (data is kept); run it as soon as testing is done
 #   make server-reset   stop and delete all server data (books are kept)
 #
+# The server never restarts on its own, so it is only up between server-up and server-down.
 # Then sign in from Orbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
 
 TS          := testserver

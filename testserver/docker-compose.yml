@@ -6,7 +6,9 @@ services:
   app:
     container_name: bookorbit-app
     image: ${APP_IMAGE:-ghcr.io/bookorbit/bookorbit:latest}
-    restart: unless-stopped
+    # Never restart on its own (reboot, docker restart): the server runs only between
+    # `make server-up` and `make server-down`.
+    restart: "no"
     init: true
     ports:
       - "${APP_PORT:-3000}:3000"
@@ -43,7 +45,9 @@ services:
   postgres:
     container_name: bookorbit-db
     image: pgvector/pgvector:pg18
-    restart: unless-stopped
+    restart: "no"
+    # Give Postgres time to shut down cleanly on `make server-down`.
+    stop_grace_period: 30s
     environment:
       POSTGRES_USER: ${POSTGRES_USER?required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD?required}
