@@ -1,0 +1,26 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Local BookOrbit test server (make server-up)
+/testserver/.env
+/testserver/data
+/testserver/books
+
+# Kotlin compiler caches
+.kotlin/
+
+# Reference material (large sample read-along EPUB, icon designs)
+/.resources/

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Orbit</string>
+    <string name="channel_downloads">Downloads</string>
+    <string name="channel_downloads_description">Progress of audiobooks being saved for offline listening</string>
+</resources>

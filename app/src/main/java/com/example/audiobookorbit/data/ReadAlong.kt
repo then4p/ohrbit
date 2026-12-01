@@ -1,0 +1,396 @@
+package com.example.audiobookorbit.data
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+// Read-along: a book's EPUB 3 whose sentences are synced to narration (media overlays, as made by
+// Storyteller or BookOrbit's own read-aloud jobs). The EPUB carries its own copy of the audio, but
+// Orbit keeps playing the audiobook and maps the EPUB's sentence timings onto it: the EPUB was made
+// from that audiobook, so the two line up when its audio files are laid end to end.
+
+/** The overlay as saved on disk: only what the timeline needs, a fraction of the server's JSON. */
+@Serializable
+data class ReadAlongData(
+    val sections: List<OverlaySection>,
+    val audio: List<String>,
+    /** Per sentence: its index into [sections], text fragment id, index into [audio], and clip in seconds. */
+    val section: IntArray,
+    val fragment: List<String>,
+    val audioFile: IntArray,
+    val begin: DoubleArray,
+    val end: DoubleArray,
+) {
+    companion object {
+        fun from(p: OverlayPlaylist): ReadAlongData {
+            val items = p.items.filter { !it.textFragment.isNullOrEmpty() }
+            val sectionOrder = items.map { it.sectionIndex }.distinct()
+            val sectionPos = sectionOrder.withIndex().associate { (i, s) -> s to i }
+            val byIndex = p.sections.associateBy { it.index }
+            val sections = sectionOrder.map { idx ->
+                byIndex[idx] ?: OverlaySection(idx, items.first { it.sectionIndex == idx }.textHref)
+            }
+            val audio = items.map { it.audioHref }.distinct()
+            val audioPos = audio.withIndex().associate { (i, a) -> a to i }
+            return ReadAlongData(
+                sections = sections,
+                audio = audio,
+                section = IntArray(items.size) { sectionPos.getValue(items[it].sectionIndex) },
+                fragment = items.map { it.textFragment!! },
+                audioFile = IntArray(items.size) { audioPos.getValue(items[it].audioHref) },
+                begin = DoubleArray(items.size) { items[it].clipBeginSeconds },
+                end = DoubleArray(items.size) { items[it].clipEndSeconds ?: -1.0 },
+            )
+        }
+    }
+
+    override fun equals(other: Any?) = this === other
+    override fun hashCode() = System.identityHashCode(this)
+}
+
+/** Every narrated sentence placed on the audiobook's own timeline (global milliseconds). */
+class ReadAlongTimeline(
+    val sections: List<OverlaySection>,
+    private val sectionOf: IntArray,
+    private val ids: List<String>,
+    private val startMs: LongArray,
+    private val endMs: LongArray,
+) {
+    // A sentence whose narration runs across two audio files is listed once per file; both entries
+    // stand for the same text, which is marked with the first one.
+    private val canonical: IntArray = IntArray(ids.size).also { c ->
+        val first = HashMap<String, Int>()
+        for (i in ids.indices) c[i] = first.getOrPut("${sectionOf[i]}#${ids[i]}") { i }
+    }
+
+    val size: Int get() = ids.size
+    /** The sentence index the text marks for [sentence] (the same one unless it's a continuation). */
+    fun textSentence(sentence: Int) = if (sentence < 0) sentence else canonical[sentence]
+    fun section(sentence: Int) = sectionOf[sentence]
+    fun id(sentence: Int) = ids[sentence]
+    fun start(sentence: Int) = startMs[sentence]
+    fun end(sentence: Int) = endMs[sentence]
+
+    /** The last sentence that has started by [ms], or -1 before the first one. */
+    fun sentenceAt(ms: Long): Int {
+        var lo = 0
+        var hi = size - 1
+        var found = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (startMs[mid] <= ms) { found = mid; lo = mid + 1 } else hi = mid - 1
+        }
+        return found
+    }
+
+    /** The sentences of one section, as a range of sentence indexes. */
+    fun sentencesIn(section: Int): IntRange {
+        val first = sectionOf.indexOfFirst { it == section }
+        if (first < 0) return IntRange.EMPTY
+        var last = first
+        while (last + 1 < size && sectionOf[last + 1] == section) last++
+        return first..last
+    }
+
+    companion object {
+        /**
+         * Lays the EPUB's audio files end to end on the audiobook's timeline. When the audiobook has
+         * one chapter per EPUB audio file of about the same length (as when both come from the same
+         * chapter split), each file is pinned to its chapter's start instead, so small differences in
+         * encoding can't add up over a long book. Otherwise a total that differs slightly from the
+         * audiobook's length is stretched to fit it.
+         */
+        fun build(d: ReadAlongData, audiobookMs: Long, chapters: List<ManifestChapter>): ReadAlongTimeline {
+            val n = d.fragment.size
+            val fileLen = DoubleArray(d.audio.size)
+            for (i in 0 until n) fileLen[d.audioFile[i]] = maxOf(fileLen[d.audioFile[i]], d.end[i], d.begin[i])
+            val total = fileLen.sum() * 1000
+            val pinned = chapters.size == d.audio.size && chapters.indices.all { i ->
+                val ch = chapters[i].endMs - chapters[i].startMs
+                abs(ch - fileLen[i] * 1000) <= maxOf(2_000.0, ch * 0.02)
+            }
+            val offsetMs = DoubleArray(d.audio.size)
+            var acc = 0.0
+            for (f in d.audio.indices) {
+                offsetMs[f] = if (pinned) chapters[f].startMs.toDouble() else acc
+                acc += fileLen[f] * 1000
+            }
+            val ratio = if (audiobookMs > 0 && total > 0) audiobookMs / total else 1.0
+            val scale = if (!pinned && abs(ratio - 1) < 0.03) ratio else 1.0
+            val start = LongArray(n) { ((offsetMs[d.audioFile[it]] + d.begin[it] * 1000) * scale).toLong() }
+            val end = LongArray(n) { i ->
+                val e = d.end[i]
+                if (e >= 0) ((offsetMs[d.audioFile[i]] + e * 1000) * scale).toLong()
+                else if (i + 1 < n) start[i + 1] else start[i] + 3_000
+            }
+            // Keep starts in order even if a file is listed out of sequence, so lookups stay valid.
+            for (i in 1 until n) if (start[i] < start[i - 1]) start[i] = start[i - 1]
+            return ReadAlongTimeline(d.sections, d.section, d.fragment, start, end)
+        }
+    }
+}
+
+/** A run of a paragraph's text spoken as one sentence. */
+data class SentenceSpan(val sentence: Int, val start: Int, val end: Int)
+
+data class ReadAlongParagraph(val text: String, val heading: Boolean, val spans: List<SentenceSpan>)
+
+/**
+ * Turns a chapter's XHTML into plain paragraphs for the lyrics-style view, marking which runs of
+ * text belong to which narrated sentence. It's a forgiving tokenizer rather than an XML parser, so
+ * a stray entity or unclosed tag in a book can't make the whole chapter fail.
+ */
+object XhtmlText {
+    private val token = Regex("<!--.*?-->|<!\\[CDATA\\[.*?]]>|<[^>]*>|[^<]+", RegexOption.DOT_MATCHES_ALL)
+    private val tag = Regex("^<(/?)([A-Za-z][\\w:.-]*)(.*?)(/?)>$", RegexOption.DOT_MATCHES_ALL)
+    private val idAttr = Regex("(?:^|\\s)id\\s*=\\s*(\"([^\"]*)\"|'([^']*)')")
+    private val space = Regex("[ \\t\\r\\n\\u000C]+")
+    private val entity = Regex("&(#[xX][0-9a-fA-F]+|#\\d+|[A-Za-z]+\\d*);")
+    private val skipped = setOf("head", "script", "style", "title", "svg", "math", "rt", "rp", "noscript")
+    private val void = setOf("br", "img", "hr", "meta", "link", "input", "wbr", "col", "area", "source", "image")
+    private val blocks = setOf(
+        "p", "div", "li", "ul", "ol", "blockquote", "section", "article", "aside", "header", "footer", "nav",
+        "figure", "figcaption", "table", "tr", "dt", "dd", "dl", "pre", "body", "hr", "address", "main",
+        "h1", "h2", "h3", "h4", "h5", "h6",
+    )
+    private val headings = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+    private val named = mapOf(
+        "amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to "\u00A0",
+        "mdash" to "—", "ndash" to "–", "hellip" to "…", "lsquo" to "‘", "rsquo" to "’", "ldquo" to "“",
+        "rdquo" to "”", "shy" to "", "thinsp" to "\u2009", "ensp" to "\u2002", "emsp" to "\u2003",
+        "copy" to "©", "reg" to "®", "trade" to "™", "deg" to "°", "middot" to "·", "bull" to "•",
+        "laquo" to "«", "raquo" to "»", "times" to "×", "eacute" to "é", "egrave" to "è", "aacute" to "á",
+        "uuml" to "ü", "ouml" to "ö", "auml" to "ä", "szlig" to "ß", "zwj" to "\u200D", "zwnj" to "\u200C",
+    )
+
+    private class Open(val name: String, val sentence: Int, val skip: Boolean)
+
+    fun parse(xhtml: String, sentenceOf: (String) -> Int?): List<ReadAlongParagraph> {
+        val out = ArrayList<ReadAlongParagraph>()
+        val stack = ArrayList<Open>()
+        val sb = StringBuilder()
+        val spans = ArrayList<SentenceSpan>()
+        var heading = false
+
+        fun flush() {
+            var len = sb.length
+            while (len > 0 && sb[len - 1].isWhitespace() && sb[len - 1] != '\u00A0') len--
+            if (len > 0) {
+                val text = sb.substring(0, len)
+                val kept = spans.mapNotNull { s -> s.copy(end = minOf(s.end, len)).takeIf { it.end > it.start } }
+                out += ReadAlongParagraph(text, heading, kept)
+            }
+            sb.setLength(0); spans.clear(); heading = false
+        }
+
+        fun append(raw: String, sentence: Int) {
+            var text = decode(raw.replace(space, " "))
+            if (sb.isEmpty() || sb.last() == ' ' || sb.last() == '\n') text = text.trimStart(' ')
+            if (text.isEmpty()) return
+            val start = sb.length
+            sb.append(text)
+            if (stack.any { it.name in headings }) heading = true
+            if (sentence < 0) return
+            val last = spans.lastOrNull()
+            if (last != null && last.sentence == sentence && last.end == start) spans[spans.lastIndex] = last.copy(end = sb.length)
+            else spans += SentenceSpan(sentence, start, sb.length)
+        }
+
+        for (m in token.findAll(xhtml)) {
+            val t = m.value
+            if (!t.startsWith("<")) {
+                if (stack.any { it.skip }) continue
+                append(t, stack.lastOrNull { it.sentence >= 0 }?.sentence ?: -1)
+                continue
+            }
+            if (t.startsWith("<![CDATA[")) {
+                if (stack.none { it.skip }) append(t.removePrefix("<![CDATA[").removeSuffix("]]>"), stack.lastOrNull { it.sentence >= 0 }?.sentence ?: -1)
+                continue
+            }
+            val g = tag.find(t) ?: continue // comments, <?xml?>, <!DOCTYPE>
+            val closing = g.groupValues[1] == "/"
+            val name = g.groupValues[2].substringAfter(':').lowercase()
+            val selfClosing = g.groupValues[4] == "/" || name in void
+            if (closing) {
+                val at = stack.indexOfLast { it.name == name }
+                if (at >= 0) while (stack.size > at) stack.removeAt(stack.lastIndex)
+                if (name in blocks) flush()
+                continue
+            }
+            if (name in blocks) flush()
+            if (name == "br" && stack.none { it.skip } && sb.isNotEmpty()) {
+                while (sb.isNotEmpty() && sb.last() == ' ') sb.setLength(sb.length - 1)
+                sb.append('\n')
+            }
+            if (selfClosing) continue
+            val id = idAttr.find(g.groupValues[3])?.let { it.groupValues[2].ifEmpty { it.groupValues[3] } }
+            stack += Open(name, id?.let(sentenceOf) ?: -1, skip = name in skipped)
+        }
+        flush()
+        return out
+    }
+
+    private fun decode(s: String): String = if ('&' !in s) s else entity.replace(s) { m ->
+        val e = m.groupValues[1]
+        when {
+            e.startsWith("#x") || e.startsWith("#X") -> e.substring(2).toIntOrNull(16)?.let(::codePoint)
+            e.startsWith("#") -> e.substring(1).toIntOrNull()?.let(::codePoint)
+            else -> named[e]
+        } ?: m.value
+    }
+
+    private fun codePoint(cp: Int): String? = runCatching { String(Character.toChars(cp)) }.getOrNull()
+}
+
+/** A book's read-along, ready to show: where to get its text, and its sentences on the timeline. */
+class ReadAlongBook(
+    val bookId: Int,
+    val fileId: Int,
+    val timeline: ReadAlongTimeline,
+    internal val dir: File,
+)
+
+/**
+ * Finds a book's read-along EPUB, and fetches and keeps its sentence timings and chapter text on
+ * disk, so the text view also works offline once a book has been opened with a connection.
+ */
+class ReadAlongRepository(
+    context: Context,
+    private val api: BookOrbitApi,
+    private val library: LibraryRepository,
+    private val scope: CoroutineScope,
+) {
+    private val root = File(context.filesDir, "readalong")
+    private val mutex = Mutex()
+    private val books = ConcurrentHashMap<String, ReadAlongBook>()
+    private val text = object : LinkedHashMap<String, List<ReadAlongParagraph>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ReadAlongParagraph>>?) = size > 6
+    }
+    private var prefetch: Job? = null
+
+    /**
+     * Where a book's read-along may be, best guesses first, as (book id, file) pairs: the file the
+     * server matched to the audio, EPUBs it flags as read-alongs, EPUBs it says nothing about (asked
+     * directly), and then the same in books linked to this one, since an ebook is often kept as a
+     * separate record in another library. EPUBs the server has checked and found plain are skipped,
+     * so a plain ebook next to the read-along is never picked.
+     */
+    private suspend fun candidates(bookId: Int): List<Pair<Int, BookDetailFile>> {
+        val detail = runCatching { library.detail(bookId) }.getOrNull() ?: return emptyList()
+        val own = candidatesIn(detail).map { bookId to it }
+        if (own.isNotEmpty()) return own
+        return detail.linkedBooks
+            .filter { l -> l.bookId != bookId && l.formats.any { it.equals("epub", ignoreCase = true) } }
+            .flatMap { l ->
+                val linked = runCatching { library.detail(l.bookId) }.getOrNull() ?: return@flatMap emptyList()
+                candidatesIn(linked).map { l.bookId to it }
+            }
+    }
+
+    internal companion object {
+        /** A book's EPUBs that may be its read-along, most likely first; plain ones are left out. */
+        fun candidatesIn(d: BookDetail): List<BookDetailFile> {
+            val epubs = d.files.filter { it.format.equals("epub", ignoreCase = true) }
+            val matched = epubs.filter { it.id == d.readAloudSync?.overlayFileId && it.overlayAvailable != false }
+            return (matched + epubs.filter { it.isReadAlong } + epubs.filter { it.overlayAvailable == null }).distinctBy { it.id }
+        }
+    }
+
+    /** Loads the read-along for the playing book, or null if it has none or it can't be fetched. */
+    suspend fun open(bookId: Int, audiobookMs: Long, chapters: List<ManifestChapter>): ReadAlongBook? {
+        for ((owner, src) in candidates(bookId)) load(owner, src, audiobookMs, chapters)?.let { return it }
+        return null
+    }
+
+    private suspend fun load(bookId: Int, src: BookDetailFile, audiobookMs: Long, chapters: List<ManifestChapter>): ReadAlongBook? {
+        val version = (src.fileHash ?: src.contentVersion ?: "v").filter { it.isLetterOrDigit() }.take(16)
+        val key = "$bookId/${src.id}-$version/$audiobookMs/${chapters.size}"
+        books[key]?.let { return it }
+        return mutex.withLock {
+            books[key]?.let { return@withLock it }
+            val dir = File(root, "$bookId/${src.id}-$version")
+            val plain = File(dir, "not-a-read-along")
+            val data = withContext(Dispatchers.IO) {
+                if (plain.exists()) return@withContext null
+                val file = File(dir, "overlay.json")
+                runCatching { AppJson.decodeFromString(ReadAlongData.serializer(), file.readText()) }.getOrNull()?.let { return@withContext it }
+                val fetched = try {
+                    ReadAlongData.from(api.mediaOverlay(bookId, src.id))
+                } catch (e: ApiException) {
+                    if (e.code in 400..499) ReadAlongData.from(OverlayPlaylist()) else return@withContext null
+                } catch (e: Exception) {
+                    return@withContext null // offline or a server hiccup: try again next time
+                }
+                // A new version of this file replaces the old one's saved text.
+                File(root, "$bookId").listFiles()?.filter { it.name.startsWith("${src.id}-") && it.name != dir.name }?.forEach { it.deleteRecursively() }
+                dir.mkdirs()
+                if (fetched.fragment.isEmpty()) {
+                    plain.createNewFile() // remembered, so a plain EPUB isn't downloaded and parsed again
+                    return@withContext null
+                }
+                val tmp = File(dir, "overlay.json.tmp")
+                tmp.writeText(AppJson.encodeToString(ReadAlongData.serializer(), fetched))
+                tmp.renameTo(file)
+                fetched
+            } ?: return@withLock null
+            if (data.fragment.isEmpty()) return@withLock null
+            val book = ReadAlongBook(bookId, src.id, ReadAlongTimeline.build(data, audiobookMs, chapters), dir)
+            books[key] = book
+            prefetchAll(book)
+            book
+        }
+    }
+
+    /** One section's paragraphs, from memory, disk or the server; null if it can't be had right now. */
+    suspend fun paragraphs(book: ReadAlongBook, section: Int): List<ReadAlongParagraph>? {
+        val key = "${book.dir.path}#$section"
+        synchronized(text) { text[key] }?.let { return it }
+        val sec = book.timeline.sections.getOrNull(section) ?: return null
+        val xhtml = sectionText(book, sec.href) ?: return null
+        val range = book.timeline.sentencesIn(section)
+        val parsed = withContext(Dispatchers.Default) {
+            val ids = HashMap<String, Int>(range.count() * 2)
+            for (i in range) ids.putIfAbsent(book.timeline.id(i), i)
+            XhtmlText.parse(xhtml, ids::get)
+        }
+        synchronized(text) { text[key] = parsed }
+        return parsed
+    }
+
+    private suspend fun sectionText(book: ReadAlongBook, href: String): String? = withContext(Dispatchers.IO) {
+        val file = File(book.dir, "text/" + href.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        if (file.exists()) return@withContext runCatching { file.readText() }.getOrNull()
+        val body = runCatching { api.epubText(book.bookId, book.fileId, href) }.getOrNull() ?: return@withContext null
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(body)
+            tmp.renameTo(file)
+        }
+        body
+    }
+
+    /** Saves every chapter's text in the background (a few MB at most), so it's there offline. */
+    private fun prefetchAll(book: ReadAlongBook) {
+        prefetch?.cancel()
+        prefetch = scope.launch(Dispatchers.IO) {
+            for (s in book.timeline.sections) sectionText(book, s.href)
+        }
+    }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        prefetch?.cancel()
+        books.clear()
+        synchronized(text) { text.clear() }
+        root.deleteRecursively()
+    }
+}
