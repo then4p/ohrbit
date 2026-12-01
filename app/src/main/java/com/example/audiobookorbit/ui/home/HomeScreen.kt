@@ -164,7 +164,7 @@ fun HomeScreen(navigator: Navigator) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(10.dp))
-            Text("Orbit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Text("Ohrbit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             SyncAvatar((session?.displayName ?: "?").take(1).uppercase(), onClick = navigator.openSettings)
         }
 

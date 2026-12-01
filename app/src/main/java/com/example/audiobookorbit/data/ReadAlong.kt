@@ -15,7 +15,7 @@ import kotlin.math.abs
 
 // Read-along: a book's EPUB 3 whose sentences are synced to narration (media overlays, as made by
 // Storyteller or BookOrbit's own read-aloud jobs). The EPUB carries its own copy of the audio, but
-// Orbit keeps playing the audiobook and maps the EPUB's sentence timings onto it: the EPUB was made
+// Ohrbit keeps playing the audiobook and maps the EPUB's sentence timings onto it: the EPUB was made
 // from that audiobook, so the two line up when its audio files are laid end to end.
 
 /** The overlay as saved on disk: only what the timeline needs, a fraction of the server's JSON. */

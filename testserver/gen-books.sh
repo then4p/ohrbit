@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generates test audiobooks (tones, not speech) covering the shapes Orbit has to handle.
+# Generates test audiobooks (tones, not speech) covering the shapes Ohrbit has to handle.
 # Existing files are kept, so re-running is cheap. Usage: gen-books.sh <books-dir>
 set -euo pipefail
 OUT="${1:?books dir}/Audiobooks"

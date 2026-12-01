@@ -1,4 +1,4 @@
-# Test tooling for Orbit. Needs docker (with compose), ffmpeg, curl and python3.
+# Test tooling for Ohrbit. Needs docker (with compose), ffmpeg, curl and python3.
 #
 #   make server-up      generate test books, start a local BookOrbit, create the admin and library
 #   make books          (re)generate missing test audiobooks
@@ -7,7 +7,7 @@
 #   make server-reset   stop and delete all server data (books are kept)
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
-# Then sign in from Orbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
+# Then sign in from Ohrbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
 
 TS          := testserver
 PORT        ?= 3000

@@ -140,9 +140,9 @@ class SetupViewModel(private val c: AppContainer, resumeServer: String?) : ViewM
                 is ProbeResult.Found -> _state.update { it.copy(probing = false, server = r, step = SetupStep.SignIn) }
                 is ProbeResult.Problem -> {
                     val problem = if (!localNetworkAllowed) ProbeResult.Problem(
-                        "Orbit needs local network access",
+                        "Ohrbit needs local network access",
                         "Your server is probably on your home network, which Android blocks until you allow it. " +
-                            "Tap Next and choose Allow, or turn on \u201CLocal network access\u201D for Orbit in Settings › Apps › Orbit › Permissions.",
+                            "Tap Next and choose Allow, or turn on \u201CLocal network access\u201D for Ohrbit in Settings › Apps › Ohrbit › Permissions.",
                     ) else r
                     _state.update { it.copy(probing = false, problem = problem) }
                 }
@@ -299,7 +299,7 @@ private fun StepScaffold(
 private fun WelcomeStep(onNext: () -> Unit) {
     StepScaffold(
         icon = Icons.Rounded.Headphones,
-        title = "Welcome to Orbit",
+        title = "Welcome to Ohrbit",
         body = "Listen to the audiobooks on your own BookOrbit server, with nothing in the way.",
         primary = "Get started",
         onPrimary = onNext,
@@ -366,7 +366,7 @@ private fun ServerStep(state: SetupUiState, onInput: (String) -> Unit, onConnect
         AnimatedVisibility(showHelp) {
             Text(
                 "It's what appears in your browser's address bar when you use BookOrbit. You can paste a whole link — " +
-                    "Orbit works out the server from it.\n\nIf your server is only reachable at home, connect this phone to your home " +
+                    "Ohrbit works out the server from it.\n\nIf your server is only reachable at home, connect this phone to your home " +
                     "Wi-Fi or VPN (for example Tailscale or WireGuard) first.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -412,7 +412,7 @@ private fun SignInStep(state: SetupUiState, onSignIn: (String, String) -> Unit, 
             Notice(
                 Icons.Rounded.ErrorOutline,
                 "Password sign-in is turned off",
-                "This server only allows single sign-on${if (sso.isNotBlank()) " ($sso)" else ""}, which Orbit doesn't support yet. " +
+                "This server only allows single sign-on${if (sso.isNotBlank()) " ($sso)" else ""}, which Ohrbit doesn't support yet. " +
                     "Ask your BookOrbit admin to allow password sign-in.",
                 error = true,
             )
