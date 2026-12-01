@@ -15,8 +15,26 @@ enum class ReadAhead(val label: String, val description: String) {
 
 /** What the big player's seek bar spans. Whole-book makes long jumps easier in long books. */
 enum class SeekBarScope(val label: String, val description: String) {
+    Window("Time window", "A stretch of time around where you are up close, the rest of the book squeezed at the ends"),
+    Zoomed("Zoomed", "Your chapter (or hour) up close, the rest of the book squeezed at the ends"),
     Chapter("Current chapter", "Fine control within the chapter you're in"),
-    Book("Whole book", "Jump anywhere in the book, with chapter marks"),
+    Book("Entire book", "Jump anywhere in the book, with chapter marks"),
+}
+
+/** How the home screen is laid out. Picked in Settings, where each one has a preview. */
+enum class HomeStyle(val label: String, val description: String) {
+    Editorial("Editorial", "Big type and open space, with no cards"),
+    Immersive("Immersive", "Your current book fills the top, in its cover's colours"),
+    Carousel("Carousel", "Swipe between every book you're listening to"),
+    Calm("Calm", "The fewest elements, with shelves in a grid"),
+    Tonal("Expressive", "Bold shapes and tinted containers"),
+    Classic("Classic", "The first Ohrbit home screen"),
+}
+
+/** How the library lays out books. Shelves (grouping by series) is a separate toggle on the screen itself. */
+enum class LibraryLayout(val label: String, val description: String) {
+    Wall("Cover wall", "Covers in a grid; pinch to fit 2, 3 or 4 in a row"),
+    List("List", "One book per row with author, narrator and progress"),
 }
 
 data class Settings(
@@ -27,9 +45,24 @@ data class Settings(
     val skipForwardSec: Int = 30,
     val speed: Float = 1.0f,
     val librarySort: LibrarySort = LibrarySort.RecentlyAdded,
-    val seekBarScope: SeekBarScope = SeekBarScope.Chapter,
+    val seekBarScope: SeekBarScope = SeekBarScope.Window,
+    /** How much of the book the "Time window" seek bar zooms in on, in minutes. */
+    val seekWindowMin: Int = 40,
     val coverColors: Boolean = true,
+    val homeStyle: HomeStyle = HomeStyle.Editorial,
+    val libraryLayout: LibraryLayout = LibraryLayout.Wall,
+    /** Covers per row on the cover wall, 2 to 4. */
+    val libraryColumns: Int = 3,
+    /** Group the library by series (or by author for books outside a series). */
+    val libraryShelves: Boolean = true,
+    /** Starting a book (or resuming it from Home or its page) opens the full player. */
+    val openPlayerOnPlay: Boolean = true,
+    /** Progress lines ripple while playing or downloading. Off for a calmer look. */
+    val wavyLines: Boolean = true,
 )
+
+/** The lengths the "Time window" seek bar can zoom in on, in minutes. */
+val SEEK_WINDOW_CHOICES = listOf(20, 30, 40, 60, 90)
 
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -47,8 +80,17 @@ class SettingsStore(context: Context) {
             putInt("skip_forward", next.skipForwardSec)
             putFloat("speed", next.speed)
             putString("library_sort", next.librarySort.name)
-            putString("seek_bar_scope", next.seekBarScope.name)
+            // Saved only when the listener picks it, so a later change of default reaches
+            // everyone who never chose.
+            if (next.seekBarScope != _settings.value.seekBarScope) putString("seek_bar_scope_v3", next.seekBarScope.name)
+            putInt("seek_window_min", next.seekWindowMin)
             putBoolean("cover_colors", next.coverColors)
+            putString("home_style", next.homeStyle.name)
+            putString("library_layout", next.libraryLayout.name)
+            putInt("library_columns", next.libraryColumns)
+            putBoolean("library_shelves", next.libraryShelves)
+            putBoolean("open_player_on_play", next.openPlayerOnPlay)
+            putBoolean("wavy_lines", next.wavyLines)
         }
         _settings.value = next
     }
@@ -61,8 +103,17 @@ class SettingsStore(context: Context) {
         skipForwardSec = prefs.getInt("skip_forward", 30),
         speed = prefs.getFloat("speed", 1.0f),
         librarySort = enumOr(prefs.getString("library_sort", null), LibrarySort.RecentlyAdded),
-        seekBarScope = enumOr(prefs.getString("seek_bar_scope", null), SeekBarScope.Chapter),
+        // A new key since 0.3.0: 0.2.0 and older saved this whenever any setting changed, so
+        // their stored value says nothing about a real choice.
+        seekBarScope = enumOr(prefs.getString("seek_bar_scope_v3", null), SeekBarScope.Window),
+        seekWindowMin = prefs.getInt("seek_window_min", 40).takeIf { it in SEEK_WINDOW_CHOICES } ?: 40,
         coverColors = prefs.getBoolean("cover_colors", true),
+        homeStyle = enumOr(prefs.getString("home_style", null), HomeStyle.Editorial),
+        libraryLayout = enumOr(prefs.getString("library_layout", null), LibraryLayout.Wall),
+        libraryColumns = prefs.getInt("library_columns", 3).coerceIn(2, 4),
+        libraryShelves = prefs.getBoolean("library_shelves", true),
+        openPlayerOnPlay = prefs.getBoolean("open_player_on_play", true),
+        wavyLines = prefs.getBoolean("wavy_lines", true),
     )
 
     private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =

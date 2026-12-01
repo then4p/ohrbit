@@ -1,5 +1,6 @@
 package com.ohrbit.app.ui.main
 
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.core.animateDp
@@ -81,7 +82,6 @@ import com.ohrbit.app.ui.common.appContainer
 import com.ohrbit.app.ui.downloads.DownloadsScreen
 import com.ohrbit.app.ui.home.HomeScreen
 import com.ohrbit.app.ui.library.LibraryScreen
-import com.ohrbit.app.ui.player.MiniPlayer
 import com.ohrbit.app.ui.player.PlayerScreen
 import com.ohrbit.app.ui.settings.SettingsScreen
 import kotlinx.serialization.Serializable
@@ -97,13 +97,16 @@ private data class Tab(val route: Any, val label: String, val icon: ImageVector,
 private val tabs = listOf(
     Tab(HomeRoute, "Home", Icons.Outlined.Home, Icons.Rounded.Home),
     Tab(LibraryRoute, "Library", Icons.Outlined.LibraryBooks, Icons.Rounded.LibraryBooks),
-    Tab(DownloadsRoute, "Downloads", Icons.Outlined.DownloadForOffline, Icons.Rounded.DownloadForOffline),
 )
 
 /** Lets any screen open a book, start playback, or ask for the notification permission. */
 class Navigator(
     val openBook: (Int) -> Unit,
     val openSettings: () -> Unit,
+    /** Downloads lives under Settings now that the bottom bar has just Home and Library. */
+    val openDownloads: () -> Unit = {},
+    /** Call after the user starts listening from a screen; opens the full player if that's turned on. */
+    val startedListening: () -> Unit = {},
     val openPlayer: () -> Unit,
     val ensureNotificationPermission: () -> Unit,
     val back: () -> Unit,
@@ -121,7 +124,6 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val destination = backStack?.destination
     val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
     var playerOpen by rememberSaveable { mutableStateOf(false) }
-    var playingCardVisible by remember { mutableStateOf(false) }
     LaunchedEffect(openPlayerRequest) { if (openPlayerRequest > 0 && c.playback.state.value != null) playerOpen = true }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -134,6 +136,8 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val navigator = Navigator(
         openBook = { id -> playerOpen = false; nav.navigate(BookRoute(id)) { launchSingleTop = true } },
         openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },
+        openDownloads = { nav.navigate(DownloadsRoute) { launchSingleTop = true } },
+        startedListening = { if (c.settings.current.openPlayerOnPlay) playerOpen = true },
         openPlayer = { playerOpen = true },
         ensureNotificationPermission = {
             if (Build.VERSION.SDK_INT >= 33 &&
@@ -142,9 +146,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
         },
         back = { nav.popBackStack() },
         signInAgain = { c.sessions.current?.let { onSignInAgain(it.baseUrl) } },
-        setPlayingCardVisible = { playingCardVisible = it },
     )
-    val onTopLevel = tabs.any { tab -> destination?.hasRoute(tab.route::class) == true }
 
     // Predictive back: the player shrinks and lifts its corners as the back gesture progresses,
     // previewing the screen underneath, then closes if the gesture is committed.
@@ -162,16 +164,66 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val back by animateFloatAsState(backProgress, spring(stiffness = Spring.StiffnessHigh), label = "back")
     val motion = MaterialTheme.motionScheme
 
+    // Long-pressing a book anywhere opens this menu.
+    var menuCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
+    val menuScope = androidx.compose.runtime.rememberCoroutineScope()
+    // Resetting deletes listening history on the server, so it asks first.
+    var resetCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
+    resetCard?.let { card ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { resetCard = null },
+            title = { Text("Reset progress?") },
+            text = { Text("Your position, listening history and listened status for “${card.displayTitle}” will be cleared on this phone and the server.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    resetCard = null
+                    menuScope.launch {
+                        // Stop and forget locally first, so the player can't save the old position back.
+                        c.playback.unload(card.id)
+                        c.progress.forget(card.id)
+                        runCatching { c.library.resetProgress(card) }.onFailure {
+                            android.util.Log.w("BookMenu", "reset failed", it)
+                            android.widget.Toast.makeText(context, "Couldn't reach the server", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("Reset") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { resetCard = null }) { Text("Cancel") } },
+        )
+    }
+    menuCard?.let { card ->
+        com.ohrbit.app.ui.common.BookMenuSheet(
+            card,
+            onDismiss = { menuCard = null },
+            onReset = { resetCard = it },
+            onPlay = { book ->
+                // Skips the book page: resumes where you left off, or starts over if it's finished.
+                val np = c.playback.state.value
+                if (np?.bookId == book.id) { if (!np.isPlaying) c.playback.togglePlayPause() }
+                else c.playback.play(book.id, if (book.isFinished) 0L else null)
+                if (np?.bookId == book.id && np.isPlaying) playerOpen = true else navigator.startedListening()
+            },
+        ) { book, listened ->
+            menuScope.launch {
+                runCatching { c.library.setListened(book, listened) }.onFailure {
+                    android.util.Log.w("BookMenu", "set status failed", it)
+                    android.widget.Toast.makeText(context, "Couldn't reach the server", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(com.ohrbit.app.ui.common.LocalBookMenu provides { menuCard = it }) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 // Tabs fade through (Material's guidance for peer destinations); drilling into a book
                 // or Settings slides along the horizontal axis, and back reverses it.
                 fun AnimatedContentTransitionScope<NavBackStackEntry>.isDrillIn() =
-                    targetState.destination.let { it.hasRoute<BookRoute>() || it.hasRoute<SettingsRoute>() } &&
+                    targetState.destination.let { it.hasRoute<BookRoute>() || it.hasRoute<SettingsRoute>() || it.hasRoute<DownloadsRoute>() } &&
                         !initialState.destination.hasRoute<BookRoute>().and(targetState.destination.hasRoute<SettingsRoute>())
                 fun AnimatedContentTransitionScope<NavBackStackEntry>.isDrillOut() =
-                    initialState.destination.let { it.hasRoute<BookRoute>() || it.hasRoute<SettingsRoute>() }
+                    initialState.destination.let { it.hasRoute<BookRoute>() || it.hasRoute<SettingsRoute>() || it.hasRoute<DownloadsRoute>() }
                 // Book and Settings pages slide in over the screen they open from and slide back out
                 // the same way (following the finger during a back swipe). The spring doesn't
                 // bounce: an overshoot would open a gap at the screen edge.
@@ -217,53 +269,22 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                     composable<BookRoute> { entry -> Page { BookScreen(entry.toRoute<BookRoute>().id, navigator) } }
                 }
             }
-            // Mini player sits above the navigation bar, Google Podcasts / YouTube Music style.
-            // On Home, the continue card already is the player; the mini player rises out of the
-            // navigation bar once that card scrolls away, growing its space as it comes.
-            val onHome = destination?.hasRoute<HomeRoute>() == true
-            AnimatedVisibility(
-                nowPlaying != null && !(onHome && playingCardVisible),
-                enter = expandVertically(motion.defaultSpatialSpec(), expandFrom = Alignment.Top) +
-                    slideInVertically(motion.slowSpatialSpec()) { it / 2 } +
-                    scaleIn(motion.slowSpatialSpec(), initialScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 1f)) +
-                    fadeIn(motion.defaultEffectsSpec()),
-                exit = shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Top) +
-                    slideOutVertically(motion.fastSpatialSpec()) { it / 2 } +
-                    scaleOut(motion.fastSpatialSpec(), targetScale = 0.92f, transformOrigin = TransformOrigin(0.5f, 1f)) +
-                    fadeOut(motion.fastEffectsSpec()),
-            ) {
-                nowPlaying?.let { np ->
-                    Surface(color = if (onTopLevel) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface) {
-                        MiniPlayer(
-                            np,
-                            onOpen = { playerOpen = true },
-                            onToggle = c.playback::togglePlayPause,
-                            modifier = Modifier
-                                .then(if (!onTopLevel) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
+            // One floating bar on every page: the tabs, plus the playing book's play button. It
+            // replaces both the navigation bar and the mini player.
+            Dock(
+                tabs = tabs.map { DockTab(it.label, it.icon, it.selectedIcon) },
+                selected = tabs.indexOfFirst { tab -> destination?.hasRoute(tab.route::class) == true }.takeIf { it >= 0 },
+                onSelect = { i ->
+                    nav.navigate(tabs[i].route) {
+                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
                     }
-                }
-            }
-            if (onTopLevel) {
-                NavigationBar {
-                    tabs.forEach { tab ->
-                        val selected = destination?.hasRoute(tab.route::class) == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                nav.navigate(tab.route) {
-                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(if (selected) tab.selectedIcon else tab.icon, null) },
-                            label = { Text(tab.label) },
-                        )
-                    }
-                }
-            }
+                },
+                np = nowPlaying,
+                onOpenPlayer = { playerOpen = true },
+                onToggle = c.playback::togglePlayPause,
+            )
         }
 
         AnimatedVisibility(
@@ -284,6 +305,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 nowPlaying?.let { PlayerScreen(it, onCollapse = { playerOpen = false }, navigator = navigator) }
             }
         }
+    }
     }
 }
 

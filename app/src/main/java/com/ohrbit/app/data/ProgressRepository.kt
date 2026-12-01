@@ -225,6 +225,11 @@ class ProgressRepository(
         }
     }
 
+    /** Forgets this device's position for a book, so nothing gets pushed back after a reset. */
+    suspend fun forget(bookId: Int) {
+        _positions.value = store.update { it - bookId }
+    }
+
     suspend fun clear() {
         _positions.value = store.update { emptyMap() }
     }

@@ -168,6 +168,16 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
     suspend fun putPlaybackState(bookId: Int, state: PutPlaybackState): PlaybackState =
         send("PUT", "/audiobooks/$bookId/playback-state", AppJson.encodeToString(PutPlaybackState.serializer(), state), PlaybackState.serializer())!!
 
+    /** Sets this user's read status for a book ("read", "reading", "unread", ...). */
+    suspend fun setReadStatus(bookId: Int, status: String) {
+        send("PATCH", "/books/$bookId/status", """{"status":"$status"}""", kotlinx.serialization.json.JsonElement.serializer())
+    }
+
+    /** Clears this user's progress, listening history and read status for a book (back to unread). */
+    suspend fun resetReadingState(bookId: Int) {
+        send("POST", "/books/$bookId/reset-reading-state", "{}", kotlinx.serialization.json.JsonElement.serializer())
+    }
+
     suspend fun mediaOverlay(bookId: Int, fileId: Int): OverlayPlaylist =
         get("/epub/$bookId/media-overlay?fileId=$fileId", OverlayPlaylist.serializer())
 

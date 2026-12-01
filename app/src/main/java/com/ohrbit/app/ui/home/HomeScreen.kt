@@ -86,6 +86,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ohrbit.app.AppContainer
+import com.ohrbit.app.data.HomeStyle
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import com.ohrbit.app.data.BookCard
 import com.ohrbit.app.data.HomeContent
 import com.ohrbit.app.data.LocalPosition
@@ -103,7 +107,21 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(HomeState())
     val state = _state.asStateFlow()
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch {
+            c.library.changes.collect { change ->
+                val patch = { list: List<BookCard> -> list.map(change::apply) }
+                // A reset book has no progress or history left, so it leaves those rows.
+                val drop = { list: List<BookCard> -> if (change.reset) list.filter { it.id != change.id } else list }
+                _state.value = _state.value.let { s ->
+                    s.copy(content = s.content?.let { h ->
+                        h.copy(continueListening = patch(drop(h.continueListening)), history = patch(drop(h.history)), recentlyAdded = patch(h.recentlyAdded))
+                    })
+                }
+            }
+        }
+    }
 
     /**
      * Reloads Home and syncs progress with the server. Automatic refreshes (opening Home, pausing
@@ -156,120 +174,100 @@ fun HomeScreen(navigator: Navigator) {
     val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
     val session by c.sessions.session.collectAsStateWithLifecycle()
     val needsReauth by c.sessions.needsReauth.collectAsStateWithLifecycle()
+    val settings by c.settings.settings.collectAsStateWithLifecycle()
 
     // Re-read progress when playback pauses, so "Continue listening" reorders itself.
     LaunchedEffect(nowPlaying?.isPlaying) { if (nowPlaying?.isPlaying == false && state.content != null) vm.refresh() }
 
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("Ohrbit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            SyncAvatar((session?.displayName ?: "?").take(1).uppercase(), onClick = navigator.openSettings)
-        }
-
-        PullToRefreshBox(isRefreshing = state.refreshing && state.content != null, onRefresh = { vm.refresh(force = true) }, modifier = Modifier.fillMaxSize()) {
-            val content = state.content
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                if (needsReauth) item {
-                    Banner(
-                        "You've been signed out",
-                        "Downloaded books still play. Sign in to stream and sync your progress.",
-                        action = "Sign in", onAction = navigator.signInAgain,
-                    )
-                } else if (content?.fromCache == true) item {
-                    Banner("You're offline", "Showing books from your last visit. Downloaded books play as usual.", icon = true)
-                }
-
-                if (content == null) {
-                    if (!state.refreshing) item { EmptyState("Couldn't reach your server", "Pull down to try again.") }
-                    return@LazyColumn
-                }
-                val cont = content.continueListening
-                if (cont.isEmpty() && content.history.isEmpty() && content.recentlyAdded.isEmpty()) {
-                    item { EmptyState("No audiobooks yet", "Audiobooks you add to BookOrbit show up here.") }
-                }
-                if (cont.isNotEmpty()) {
-                    item { SectionTitle("Continue listening") }
-                    item {
-                        val first = cont.first()
-                        val playingThis = nowPlaying?.bookId == first.id && nowPlaying?.isPlaying == true
-                        val isCurrent = nowPlaying?.bookId == first.id
-                        // Report whether this card (for the current book) is mostly on screen.
-                        DisposableEffect(isCurrent) { onDispose { navigator.setPlayingCardVisible(false) } }
-                        var shown by remember { mutableStateOf(false) }
-                        LaunchedEffect(isCurrent, shown) { navigator.setPlayingCardVisible(isCurrent && shown) }
-                        HeroCard(
-                            modifier = Modifier.onGloballyPositioned { coords ->
-                                val h = coords.size.height.takeIf { it > 0 } ?: return@onGloballyPositioned
-                                val fraction = coords.boundsInWindow().height / h
-                                // A little hysteresis so the mini player doesn't flicker at the edge.
-                                shown = if (shown) fraction > 0.35f else fraction > 0.6f
-                            },
-                            card = first, local = positions[first.id], playing = playingThis,
-                            onOpen = { navigator.openBook(first.id) },
-                            onPlay = {
-                                if (nowPlaying?.bookId == first.id) c.playback.togglePlayPause()
-                                else { c.playback.play(first.id); navigator.openPlayer() }
-                            },
-                        )
-                        Spacer(Modifier.height(16.dp))
-                    }
-                }
-                if (content.history.isNotEmpty()) {
-                    item { SectionTitle("History") }
-                    item { CoverRow(content.history, positions) { navigator.openBook(it) } }
-                }
-                if (content.recentlyAdded.isNotEmpty()) {
-                    item { SectionTitle("Recently added") }
-                    item { CoverRow(content.recentlyAdded, positions) { navigator.openBook(it) } }
-                }
-            }
+    val content = state.content
+    val initial = (session?.displayName ?: "?").take(1).uppercase()
+    // Banners go right under each layout's header.
+    val notices: LazyListScope.() -> Unit = {
+        if (needsReauth) item {
+            Banner(
+                "You've been signed out",
+                "Downloaded books still play. Sign in to stream and sync your progress.",
+                action = "Sign in", onAction = navigator.signInAgain,
+            )
+        } else if (content?.fromCache == true) item {
+            Banner("You're offline", "Showing books from your last visit. Downloaded books play as usual.", icon = true)
         }
     }
-}
 
-@Composable
-private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp))
-}
-
-@Composable
-private fun HeroCard(modifier: Modifier = Modifier, card: BookCard, local: LocalPosition?, playing: Boolean, onOpen: () -> Unit, onPlay: () -> Unit) {
-    val progress = progressOf(card, local)
-    CoverThemed(card.id, card.hasCover, card.coverVersion) {
-    Surface(
-        onClick = onOpen,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    val pull = rememberPullToRefreshState()
+    val refreshing = state.refreshing && content != null
+    PullToRefreshBox(
+        isRefreshing = refreshing, onRefresh = { vm.refresh(force = true) }, state = pull, modifier = Modifier.fillMaxSize(),
+        // Layouts draw under the status bar, so keep the spinner below it.
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pull, isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars),
+            )
+        },
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            BookCover(card.id, card.displayTitle, card.hasCover, card.coverVersion, Modifier.size(104.dp), RoundedCornerShape(14.dp), titleSize = 0.dp, finished = card.isFinished)
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(card.displayTitle, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(card.authorLine, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(12.dp))
-                if (progress != null) {
-                    WavyBar(progress, active = playing, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(6.dp))
-                    val left = local?.let { it.totalMs - it.globalMs }
-                    Text(
-                        if (left != null && left > 0) "${formatDuration(left)} left" else "${(progress * 100).toInt()}% complete",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        val empty = content != null && content.continueListening.isEmpty() && content.history.isEmpty() && content.recentlyAdded.isEmpty()
+        if (content == null || empty) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                item { PlainHeader(initial, navigator.openSettings) }
+                notices()
+                if (content != null) item { EmptyState("No audiobooks yet", "Audiobooks you add to BookOrbit show up here.") }
+                else if (!state.refreshing) item { EmptyState("Couldn't reach your server", "Pull down to try again.") }
             }
-            Spacer(Modifier.width(8.dp))
-            FilledIconButton(onClick = onPlay, modifier = Modifier.size(56.dp)) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Pause" else "Play", modifier = Modifier.size(30.dp))
-            }
+            return@PullToRefreshBox
+        }
+        // The book loaded in the player always leads, so the top card and the player are the
+        // same book and the mini player can stay hidden while that card is on screen.
+        val npId = nowPlaying?.bookId
+        val ordered = remember(content, npId) {
+            val all = content.continueListening + content.history + content.recentlyAdded
+            val current = all.firstOrNull { it.id == npId }
+            if (current == null || content.continueListening.firstOrNull()?.id == npId) content
+            else content.copy(continueListening = listOf(current) + content.continueListening.filter { it.id != npId })
+        }
+        val ui = HomeUi(
+            content = ordered, positions = positions,
+            nowPlayingId = nowPlaying?.bookId, isPlaying = nowPlaying?.isPlaying == true,
+            initial = initial,
+            openBook = navigator.openBook, openSettings = navigator.openSettings,
+            play = { card ->
+                if (nowPlaying?.bookId == card.id) {
+                    val resuming = nowPlaying?.isPlaying != true
+                    c.playback.togglePlayPause()
+                    if (resuming) navigator.startedListening()
+                } else { c.playback.play(card.id); navigator.startedListening() }
+            },
+            setPlayingCardVisible = navigator.setPlayingCardVisible,
+            notices = notices,
+        )
+        when (settings.homeStyle) {
+            HomeStyle.Editorial -> EditorialHome(ui)
+            HomeStyle.Immersive -> ImmersiveHome(ui)
+            HomeStyle.Carousel -> CarouselHome(ui)
+            HomeStyle.Calm -> CalmHome(ui)
+            HomeStyle.Tonal -> TonalHome(ui)
+            HomeStyle.Classic -> ClassicHome(ui)
         }
     }
+}
+
+/** The original header: app name with a headphones mark, and the account avatar. */
+@Composable
+internal fun PlainHeader(initial: String, openSettings: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(10.dp))
+        Text("Ohrbit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        SyncAvatar(initial, onClick = openSettings)
     }
+}
+
+@Composable
+internal fun SectionTitle(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp))
 }
 
 @Composable
@@ -342,8 +340,15 @@ fun EmptyState(title: String, body: String, icon: androidx.compose.ui.graphics.v
  * Drawn in a 48 dp box that doesn't clip (an IconButton clips its content to a circle, which
  * used to cut the badge off), with the badge kept fully inside the box.
  */
+/** The account avatar that opens Settings, the same in every tab's header. */
 @Composable
-private fun SyncAvatar(initial: String, onClick: () -> Unit) {
+fun AccountButton(openSettings: () -> Unit) {
+    val session by appContainer().sessions.session.collectAsStateWithLifecycle()
+    SyncAvatar((session?.displayName ?: "?").take(1).uppercase(), openSettings)
+}
+
+@Composable
+internal fun SyncAvatar(initial: String, onClick: () -> Unit) {
     val c = appContainer()
     val activity = c.serverActivity
     var spinning by remember { mutableStateOf(false) }
@@ -396,7 +401,7 @@ private fun SyncAvatar(initial: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         AnimatedVisibility(spinning, enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 1.1f)) {
-            CircularWavyProgressIndicator(Modifier.size(44.dp), color = scheme.primary, trackColor = Color.Transparent)
+            CircularWavyProgressIndicator(Modifier.size(44.dp), color = scheme.primary, trackColor = Color.Transparent, amplitude = com.ohrbit.app.ui.common.indeterminateAmplitude())
         }
         Box(Modifier.size(32.dp).background(scheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
             // The initial steps aside while the cloud is centred over the avatar.

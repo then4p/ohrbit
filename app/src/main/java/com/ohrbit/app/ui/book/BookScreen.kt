@@ -197,8 +197,10 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = {
-                                if (isCurrent) c.playback.togglePlayPause()
-                                else { c.playback.play(bookId, if (finished) 0L else null); navigator.openPlayer() }
+                                if (isCurrent) {
+                                    c.playback.togglePlayPause()
+                                    if (!isPlaying) navigator.startedListening()
+                                } else { c.playback.play(bookId, if (finished) 0L else null); navigator.startedListening() }
                             },
                             enabled = manifest != null,
                             modifier = Modifier.weight(1f).height(56.dp),
@@ -276,7 +278,7 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
                     val current = i == currentChapter && (isCurrent || local != null)
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { c.playback.play(bookId, ch.startMs); navigator.openPlayer() }
+                            .clickable { c.playback.play(bookId, ch.startMs); navigator.startedListening() }
                             .padding(horizontal = 24.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -294,7 +296,6 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
                     }
                 }
             }
-            item { if (nowPlaying == null) Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars)) }
         }
     }
 
@@ -323,10 +324,11 @@ private fun DownloadButton(download: BookDownload?, enabled: Boolean, onDownload
         }
         else -> FilledTonalIconButton(onClick = onRemove, modifier = Modifier.size(56.dp)) {
             Box(contentAlignment = Alignment.Center) {
-                if (download.state == BookDownload.State.Queued || download.fraction == 0f) CircularWavyProgressIndicator(Modifier.size(40.dp))
+                if (download.state == BookDownload.State.Queued || download.fraction == 0f) CircularWavyProgressIndicator(Modifier.size(40.dp), amplitude = com.ohrbit.app.ui.common.indeterminateAmplitude())
                 else {
                     val shown by animateFloatAsState(download.fraction, MaterialTheme.motionScheme.slowEffectsSpec(), label = "download")
-                    CircularWavyProgressIndicator(progress = { shown }, modifier = Modifier.size(40.dp))
+                    val waves = com.ohrbit.app.ui.common.wavesOn()
+                    CircularWavyProgressIndicator(progress = { shown }, modifier = Modifier.size(40.dp), amplitude = { if (waves) 1f else 0f })
                 }
                 Icon(Icons.Rounded.Download, "Downloading. Tap to cancel", Modifier.size(16.dp))
             }

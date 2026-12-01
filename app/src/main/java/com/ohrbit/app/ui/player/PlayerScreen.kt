@@ -117,6 +117,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.Layout
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.layout.Placeable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ohrbit.app.media.NowPlaying
 import com.ohrbit.app.media.SleepTimer
@@ -153,16 +156,36 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, o
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     val scheme = MaterialTheme.colorScheme
 
-    // The seek bar spans either the current chapter (fine control, like Google Play Books)
-    // or the whole book (big jumps in long books), per the user's setting.
-    val wholeBook = settings.seekBarScope == SeekBarScope.Book || np.chapters.size <= 1
+    // The seek bar spans the current chapter (fine control, like Google Play Books), the whole
+    // book (big jumps in long books), or both at once: zoomed in on the chapter (or the hour, in
+    // a book without chapters) with the rest of the book squeezed at the ends.
+    val hasChapters = np.chapters.size > 1
+    // The time window is centred on where playback was when it was set, and stays put while
+    // the listener plays (or scrubs) through it, so the thumb moves across it like on any bar.
+    // Once playback or a seek leaves it, it re-centres on the new position.
+    val windowMs = settings.seekWindowMin * 60_000L
+    var windowAnchor by remember(np.bookId, windowMs) { mutableStateOf(np.positionMs) }
+    val timeWindow = if (settings.seekBarScope == SeekBarScope.Window && np.durationMs > 0) {
+        SeekZoom.around(windowAnchor, windowMs, np.durationMs).let { w ->
+            if (np.positionMs in w.first..w.second) w else SeekZoom.around(np.positionMs, windowMs, np.durationMs)
+        }
+    } else null
+    SideEffect { if (timeWindow != null && np.positionMs !in SeekZoom.around(windowAnchor, windowMs, np.durationMs).let { it.first..it.second }) windowAnchor = np.positionMs }
+    val zoomWindow = when {
+        np.durationMs <= 0 -> null
+        settings.seekBarScope == SeekBarScope.Zoomed -> SeekZoom.windowAt(np.chapters, np.durationMs, np.positionMs)
+        else -> timeWindow
+    }
+    val zoom = remember(zoomWindow, np.durationMs) { zoomWindow?.let { SeekZoom(np.durationMs, it.first, it.second) } }
+    val wholeBook = settings.seekBarScope == SeekBarScope.Book || !hasChapters
     val chStart = if (wholeBook) 0L else np.chapterStartMs
     val chLen = (if (wholeBook) np.durationMs else np.chapterEndMs - np.chapterStartMs).coerceAtLeast(1)
+    val toBar: (Long) -> Float = { t -> zoom?.toBar(t) ?: ((t - chStart).toFloat() / chLen).coerceIn(0f, 1f) }
+    val toTime: (Float) -> Long = { f -> zoom?.toTime(f) ?: (chStart + (f * chLen).toLong()) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
-    val livePos = np.positionMs - chStart
-    val shownPos = scrubFraction?.let { (it * chLen).toLong() } ?: livePos
-    val chapterMarks = remember(wholeBook, np.chapters, np.durationMs) {
-        if (!wholeBook || np.durationMs <= 0) emptyList()
+    val shownTime = scrubFraction?.let(toTime) ?: np.positionMs
+    val chapterMarks = remember(wholeBook, zoom, np.chapters, np.durationMs) {
+        if (zoom != null || !wholeBook || np.durationMs <= 0) emptyList()
         else np.chapters.drop(1).map { it.startMs.toFloat() / np.durationMs }
     }
 
@@ -268,20 +291,33 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, o
                 Spacer(Modifier.height(20.dp))
 
                 ScrubBar(
-                    fraction = scrubFraction ?: (livePos.toFloat() / chLen).coerceIn(0f, 1f),
-                    cachedFraction = ((livePos + np.cachedAheadMs).toFloat() / chLen).coerceIn(0f, 1f),
+                    fraction = scrubFraction ?: toBar(np.positionMs),
+                    cachedFraction = toBar(np.positionMs + np.cachedAheadMs),
                     onScrub = { scrubFraction = it },
-                    onSeek = { f -> scrubFraction = null; c.playback.seekToGlobal(chStart + (f * chLen).toLong()) },
-                    label = if (wholeBook) "Position in book" else "Position in chapter",
+                    onSeek = { f -> scrubFraction = null; c.playback.seekToGlobal(toTime(f)) },
+                    label = when {
+                        zoom != null -> when {
+                            timeWindow != null -> "Position in book, zoomed on ${settings.seekWindowMin} minutes around you"
+                            hasChapters -> "Position in book, zoomed on this chapter"
+                            else -> "Position in book, zoomed on this hour"
+                        }
+                        wholeBook -> "Position in book"
+                        else -> "Position in chapter"
+                    },
                     marks = chapterMarks,
                     playing = np.isPlaying && !np.isBuffering,
+                    zone = zoom?.let { it.zoneStart..it.zoneEnd },
                 )
-                Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                    Text(formatClock(shownPos), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    StatusLine(np, showSaved, Modifier.weight(3f))
-                    Spacer(Modifier.weight(1f))
-                    Text("-" + formatClock(chLen - shownPos), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                if (zoom != null) {
+                    ZoomedClock(zoom, shownTime, scrubFraction) { StatusLine(np, showSaved, Modifier) }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                        Text(formatClock(shownTime - chStart), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                        Spacer(Modifier.weight(1f))
+                        StatusLine(np, showSaved, Modifier.weight(3f))
+                        Spacer(Modifier.weight(1f))
+                        Text("-" + formatClock(chStart + chLen - shownTime), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
 
@@ -318,6 +354,72 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, o
 }
 
 fun trimSpeed(s: Float): String = "%.2f".format(s).trimEnd('0').let { if (it.endsWith('.')) it + "0" else it }
+
+/**
+ * The times under the zoomed seek bar. The whole book's elapsed and remaining time, in hours
+ * and minutes, sit at the bar's outer ends. The chapter's (or hour's), in minutes and seconds,
+ * sit at the edges of the zoomed zone and move with it. While the finger is outside the zone
+ * the chapter times fade away and the book times, which then follow the finger, light up.
+ */
+@Composable
+private fun ZoomedClock(zoom: SeekZoom, shownTime: Long, scrub: Float?, status: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    // Same motion as the bar's own zone, so the labels slide along with it.
+    val zl by animateFloatAsState(zoom.zoneStart, spec, label = "clockStart")
+    val zr by animateFloatAsState(zoom.zoneEnd, spec, label = "clockEnd")
+    val inside = scrub == null || scrub in zoom.zoneStart..zoom.zoneEnd
+    val chapterAlpha by animateFloatAsState(if (inside) 1f else 0f, tween(150), label = "chapterClock")
+    val t = shownTime.coerceIn(0, zoom.totalMs)
+    val inZone = t.coerceIn(zoom.startMs, zoom.endMs)
+    // A short book without chapters is one window: the book times would only repeat it.
+    val whole = zoom.startMs <= 0 && zoom.endMs >= zoom.totalMs
+    val bookColor = if (!inside) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.7f)
+    val chapterStyle = MaterialTheme.typography.labelMedium
+    val bookStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = if (!inside) FontWeight.SemiBold else null)
+    Layout(
+        content = {
+            Text(if (whole) "" else formatHoursMinutes(t), style = bookStyle, color = bookColor)
+            Text(formatClock(inZone - zoom.startMs), style = chapterStyle, color = scheme.onSurfaceVariant, modifier = Modifier.graphicsLayer { alpha = chapterAlpha })
+            Box { status() }
+            Text("-" + formatClock(zoom.endMs - inZone), style = chapterStyle, color = scheme.onSurfaceVariant, modifier = Modifier.graphicsLayer { alpha = chapterAlpha })
+            Text(if (whole) "" else "-" + formatHoursMinutes(zoom.totalMs - t), style = bookStyle, color = bookColor)
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+    ) { m, c ->
+        val loose = c.copy(minWidth = 0, minHeight = 0)
+        val w = c.maxWidth
+        val gap = if (whole) 0 else 10.dp.roundToPx()
+        val bookStart = m[0].measure(loose)
+        val chStart = m[1].measure(loose)
+        val chEnd = m[3].measure(loose)
+        val bookEnd = m[4].measure(loose)
+        // Chapter times line up with the zone's edges, but never run into the book times when
+        // the zone reaches the end of the bar (the first or last chapter).
+        val chStartX = (zl * w).toInt().coerceIn(bookStart.width + gap, maxOf(bookStart.width + gap, w - bookEnd.width - gap - chStart.width))
+        val chEndX = ((zr * w).toInt() - chEnd.width).coerceIn(chStartX + chStart.width + gap, maxOf(chStartX + chStart.width + gap, w - bookEnd.width - gap - chEnd.width))
+        // The status note goes in whichever gap between the times fits it whole (the zone's
+        // middle first), and is left out rather than cut short when neither does.
+        val statusP = m[2].measure(loose)
+        val gaps = listOf(chStartX + chStart.width + gap to chEndX - gap, bookStart.width + gap to chStartX - gap)
+        val spot = gaps.firstOrNull { (a, b) -> b - a >= statusP.width }
+        val h = maxOf(bookStart.height, chStart.height, chEnd.height, bookEnd.height, statusP?.height ?: 0)
+        layout(w, h) {
+            fun Placeable.at(x: Int) = place(x, (h - height) / 2)
+            bookStart.at(0)
+            chStart.at(chStartX)
+            spot?.let { (a, b) -> statusP.at(a + (b - a - statusP.width) / 2) }
+            chEnd.at(chEndX)
+            bookEnd.at(w - bookEnd.width)
+        }
+    }
+}
+
+/** Hours and minutes, like 2:05, for the whole book's times under the zoomed bar. */
+private fun formatHoursMinutes(ms: Long): String {
+    val min = ms.coerceAtLeast(0) / 60_000
+    return "%d:%02d".format(min / 60, min % 60)
+}
 
 @Composable
 private fun StatusLine(np: NowPlaying, showSaved: Boolean, modifier: Modifier) {
@@ -422,8 +524,15 @@ fun ScrubBar(
     fraction: Float, cachedFraction: Float, onScrub: (Float?) -> Unit, onSeek: (Float) -> Unit, label: String,
     marks: List<Float> = emptyList(),
     playing: Boolean = false,
+    /** Zoomed mode: the part of the bar that is zoomed in. The ends outside it are drawn thinner. */
+    zone: ClosedFloatingPointRange<Float>? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    // The zone slides and resizes smoothly when the window moves on to the next chapter.
+    val zoneSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val zl by animateFloatAsState(zone?.start ?: 0f, zoneSpec, label = "zoneStart")
+    val zr by animateFloatAsState(zone?.endInclusive ?: 1f, zoneSpec, label = "zoneEnd")
+    val thin by animateFloatAsState(if (zone != null) 1f else 0f, zoneSpec, label = "thin")
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(0f) }
     val trackH by animateDpAsState(if (dragging) 10.dp else 6.dp, label = "track")
@@ -435,7 +544,7 @@ fun ScrubBar(
     val scrub by rememberUpdatedState(onScrub)
     // The played part ripples while audio plays (like Android's media controls) and flattens
     // when paused or while the user drags.
-    val amp by animateFloatAsState(if (playing && !dragging) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "amp")
+    val amp by animateFloatAsState(if (playing && !dragging && com.ohrbit.app.ui.common.wavesOn()) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "amp")
     val phase by rememberInfiniteTransition(label = "wave").animateFloat(
         0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(1_400, easing = LinearEasing)), label = "phase",
     )
@@ -460,34 +569,59 @@ fun ScrubBar(
             }
     ) {
         val h = trackH.toPx()
-        val y = size.height / 2 - h / 2
-        val r = CornerRadius(h / 2)
         val thumbX = size.width * shown
         val cy = size.height / 2
         val gap = if (amp > 0f) 4.dp.toPx() * amp else 0f
+        // Zoomed mode: the bar is three pieces, the zone at full height and the squeezed ends
+        // thinner, with a small gap at each edge of the zone that sits inside the bar.
+        val zoneGap = 3.dp.toPx() * thin
+        val endH = h * (1f - 0.5f * thin)
+        val zlX = size.width * zl
+        val zrX = size.width * zr
+        val gapL = if (zl > 0.002f) zoneGap / 2 else 0f
+        val gapR = if (zr < 0.998f) zoneGap / 2 else 0f
+        val pieces = listOf(
+            Triple(0f, zlX - gapL, endH),
+            Triple(zlX + gapL, zrX - gapR, h),
+            Triple(zrX + gapR, size.width, endH),
+        )
+        fun track(from: Float, to: Float, color: Color) {
+            for ((a, b, ph) in pieces) {
+                val s = maxOf(from, a)
+                val e = minOf(to, b)
+                if (e > s + 0.5f) drawRoundRect(color, Offset(s, cy - ph / 2), Size(e - s, ph), CornerRadius(ph / 2))
+            }
+        }
         // Remaining track (starts after the thumb, so it never shows beneath the wave)
         val restStart = (thumbX + gap).coerceAtMost(size.width)
-        drawRoundRect(scheme.surfaceContainerHighest, Offset(restStart, y), Size(size.width - restStart, h), r)
+        track(restStart, size.width, scheme.surfaceContainerHighest)
         // Saved-ahead track
         val cachedEnd = size.width * maxOf(cachedFraction, shown)
-        if (cachedEnd > restStart) drawRoundRect(scheme.primary.copy(alpha = 0.28f), Offset(restStart, y), Size(cachedEnd - restStart, h), r)
-        // Played track: a sine wave whose height follows [amp]
+        if (cachedEnd > restStart) track(restStart, cachedEnd, scheme.primary.copy(alpha = 0.28f))
+        // Played track: a sine wave whose height follows [amp], running the whole way from
+        // the start of the bar to the thumb. In zoomed mode each piece gets its own stroke
+        // (thinner on the squeezed ends), and the wave keeps one phase across the gaps.
         val playedEnd = thumbX - gap
         if (playedEnd > 0) {
             val a = 3.dp.toPx() * amp
             if (a < 0.3f) {
-                drawRoundRect(scheme.primary, Offset(0f, y), Size(playedEnd, h), r)
+                track(0f, playedEnd, scheme.primary)
             } else {
                 val wavelength = 28.dp.toPx()
-                val path = Path()
-                val stroke = h * 0.75f
-                var x = stroke / 2
-                path.moveTo(x, cy + a * sin(x / wavelength * 2 * Math.PI.toFloat() - phase))
-                while (x < playedEnd - stroke / 2) {
-                    x = minOf(x + 2f, playedEnd - stroke / 2)
-                    path.lineTo(x, cy + a * sin(x / wavelength * 2 * Math.PI.toFloat() - phase))
+                fun waveY(x: Float) = cy + a * sin(x / wavelength * 2 * Math.PI.toFloat() - phase)
+                for ((from, to, ph) in pieces) {
+                    val stroke = ph * 0.75f
+                    val end = minOf(playedEnd, to) - stroke / 2
+                    var x = maxOf(0f, from) + stroke / 2
+                    if (end <= x) continue
+                    val path = Path()
+                    path.moveTo(x, waveY(x))
+                    while (x < end) {
+                        x = minOf(x + 2f, end)
+                        path.lineTo(x, waveY(x))
+                    }
+                    drawPath(path, scheme.primary, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
-                drawPath(path, scheme.primary, style = Stroke(width = stroke, cap = StrokeCap.Round))
             }
         }
         // Chapter boundaries (whole-book mode): small dots on the track

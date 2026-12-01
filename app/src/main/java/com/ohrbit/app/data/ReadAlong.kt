@@ -144,6 +144,52 @@ data class SentenceSpan(val sentence: Int, val start: Int, val end: Int)
 
 data class ReadAlongParagraph(val text: String, val heading: Boolean, val spans: List<SentenceSpan>)
 
+/** Where a searched phrase occurs: characters [start, end) of a section's paragraph, and the sentence to jump to. */
+data class TextHit(val section: Int, val paragraph: Int, val start: Int, val end: Int, val sentence: Int)
+
+/** Phrase matching for the read-along text. Folding keeps every string's length, so offsets carry over. */
+object PhraseSearch {
+    fun fold(s: String): String {
+        val out = CharArray(s.length)
+        for (i in s.indices) out[i] = when (val ch = s[i]) {
+            '‘', '’', 'ʼ', '′', '`' -> '\''
+            '“', '”', '„', '″' -> '"'
+            '–', '—', '‐', '‑' -> '-'
+            '\n', '\t', '\u00A0', '\u2009', '\u2002', '\u2003' -> ' '
+            else -> ch.lowercaseChar()
+        }
+        return String(out)
+    }
+
+    private val spaces = Regex(" +")
+
+    fun prepare(query: String): String = fold(query.trim()).replace(spaces, " ")
+
+    /** The hits for a [prepare]d query in one section's paragraphs; hits with no narrated sentence to jump to are left out. */
+    fun find(paragraphs: List<ReadAlongParagraph>, section: Int, q: String): List<TextHit> {
+        if (q.isEmpty()) return emptyList()
+        val out = ArrayList<TextHit>()
+        paragraphs.forEachIndexed { i, p ->
+            val text = fold(p.text)
+            var at = text.indexOf(q)
+            while (at >= 0) {
+                sentenceFor(paragraphs, i, at)?.let { out += TextHit(section, i, at, at + q.length, it) }
+                at = text.indexOf(q, at + q.length)
+            }
+        }
+        return out
+    }
+
+    /** The sentence holding [offset], else the next one in the paragraph, else the paragraph's last, else the next paragraph's first. */
+    private fun sentenceFor(paragraphs: List<ReadAlongParagraph>, i: Int, offset: Int): Int? {
+        val spans = paragraphs[i].spans
+        return spans.firstOrNull { offset >= it.start && offset < it.end }?.sentence
+            ?: spans.firstOrNull { it.start >= offset }?.sentence
+            ?: spans.lastOrNull()?.sentence
+            ?: paragraphs.drop(i + 1).firstNotNullOfOrNull { it.spans.firstOrNull()?.sentence }
+    }
+}
+
 /**
  * Turns a chapter's XHTML into plain paragraphs for the lyrics-style view, marking which runs of
  * text belong to which narrated sentence. It's a forgiving tokenizer rather than an XML parser, so
@@ -276,6 +322,8 @@ class ReadAlongRepository(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ReadAlongParagraph>>?) = size > 6
     }
     private var prefetch: Job? = null
+    private val index = HashMap<String, List<ReadAlongParagraph>>()
+    private var indexDir: File? = null
 
     /**
      * Where a book's read-along may be, best guesses first, as (book id, file) pairs: the file the
@@ -297,6 +345,8 @@ class ReadAlongRepository(
     }
 
     internal companion object {
+        const val MAX_HITS = 2000
+
         /** A book's EPUBs that may be its read-along, most likely first; plain ones are left out. */
         fun candidatesIn(d: BookDetail): List<BookDetailFile> {
             val epubs = d.files.filter { it.format.equals("epub", ignoreCase = true) }
@@ -354,6 +404,35 @@ class ReadAlongRepository(
     suspend fun paragraphs(book: ReadAlongBook, section: Int): List<ReadAlongParagraph>? {
         val key = "${book.dir.path}#$section"
         synchronized(text) { text[key] }?.let { return it }
+        synchronized(index) { index[key] }?.let { return it }
+        val parsed = parse(book, section) ?: return null
+        synchronized(text) { text[key] = parsed }
+        return parsed
+    }
+
+    /**
+     * Every place in the book where [query] occurs, in reading order, ignoring case and the
+     * difference between straight and curly quotes. Sections whose text can't be had right now are
+     * skipped. The whole book's parsed text is kept for the book being searched, so only the first
+     * search has to read it all.
+     */
+    suspend fun search(book: ReadAlongBook, query: String): List<TextHit> {
+        val q = PhraseSearch.prepare(query)
+        if (q.length < 2) return emptyList()
+        val hits = ArrayList<TextHit>()
+        for (s in book.timeline.sections.indices) {
+            val key = "${book.dir.path}#$s"
+            val paras = synchronized(index) {
+                if (indexDir != book.dir) { index.clear(); indexDir = book.dir }
+                index[key]
+            } ?: (synchronized(text) { text[key] } ?: parse(book, s))?.also { synchronized(index) { index[key] = it } } ?: continue
+            hits += withContext(Dispatchers.Default) { PhraseSearch.find(paras, s, q) }
+            if (hits.size >= MAX_HITS) break
+        }
+        return hits.take(MAX_HITS)
+    }
+
+    private suspend fun parse(book: ReadAlongBook, section: Int): List<ReadAlongParagraph>? {
         val sec = book.timeline.sections.getOrNull(section) ?: return null
         val xhtml = sectionText(book, sec.href) ?: return null
         val range = book.timeline.sentencesIn(section)
@@ -362,7 +441,6 @@ class ReadAlongRepository(
             for (i in range) ids.putIfAbsent(book.timeline.id(i), i)
             XhtmlText.parse(xhtml, ids::get)
         }
-        synchronized(text) { text[key] = parsed }
         return parsed
     }
 
@@ -391,6 +469,7 @@ class ReadAlongRepository(
         prefetch?.cancel()
         books.clear()
         synchronized(text) { text.clear() }
+        synchronized(index) { index.clear(); indexDir = null }
         root.deleteRecursively()
     }
 }

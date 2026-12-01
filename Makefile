@@ -5,6 +5,7 @@
 #   make scan           rescan the library after adding books
 #   make server-down    stop the server (data is kept); run it as soon as testing is done
 #   make server-reset   stop and delete all server data (books are kept)
+#   make test-server    run the server tests on an emulator (starts one if needed; needs server-up)
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
 # Then sign in from Ohrbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
@@ -17,7 +18,15 @@ SETUP_TOKEN := orbit-local-setup-token-0123456789abcdef
 COMPOSE     := docker compose --project-directory $(TS) -f $(TS)/docker-compose.yml
 LAN_IP      := $(shell ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($$i=="src") print $$(i+1)}')
 
-.PHONY: help books server-up server-down server-reset server-logs scan
+# Server tests sign the app in to the test server, and Gradle uninstalls the app afterwards, so
+# they run on an emulator only, never on a connected phone.
+AVD         ?= $(shell $(EMULATOR) -list-avds 2>/dev/null | head -1)
+SDK         ?= $(HOME)/Android/Sdk
+EMULATOR    := $(SDK)/emulator/emulator
+ADB         := $(SDK)/platform-tools/adb
+SERVER_TESTS ?= com.ohrbit.app.ResetProgressServerTest
+
+.PHONY: help books server-up server-down server-reset server-logs scan test-server
 help:
 	@sed -n 's/^#   //p' Makefile
 
@@ -56,3 +65,22 @@ server-reset:
 	@# Postgres files are owned by the container's user, so delete them from inside a container.
 	docker run --rm --entrypoint sh -v "$(CURDIR)/$(TS)/data:/d" pgvector/pgvector:pg18 -c 'rm -rf /d/app /d/postgres'
 	rm -f $(TS)/.env
+
+test-server:
+	@curl -sf -m 3 http://localhost:$(PORT)/api/v1/auth/setup-status >/dev/null || { echo "Test server isn't running: make server-up" >&2; exit 1; }
+	@SERIAL=$$($(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'); \
+	if [ -z "$$SERIAL" ]; then \
+	  [ -n "$(AVD)" ] || { echo "No emulator (AVD) found; create one in Android Studio's Device Manager" >&2; exit 1; }; \
+	  echo "Starting emulator $(AVD)"; \
+	  nohup $(EMULATOR) -avd "$(AVD)" -no-snapshot-save -no-boot-anim >/dev/null 2>&1 & \
+	  for _ in $$(seq 60); do sleep 2; SERIAL=$$($(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'); [ -n "$$SERIAL" ] && break; done; \
+	  [ -n "$$SERIAL" ] || { echo "Emulator didn't start" >&2; exit 1; }; \
+	fi; \
+	echo "Waiting for $$SERIAL to boot"; \
+	until [ "$$($(ADB) -s $$SERIAL shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done; \
+	$(ADB) -s $$SERIAL reverse tcp:$(PORT) tcp:$(PORT) >/dev/null; \
+	ANDROID_SERIAL=$$SERIAL ./gradlew :app:connectedDebugAndroidTest \
+	  -Pandroid.testInstrumentationRunnerArguments.class=$(SERVER_TESTS) \
+	  -Pandroid.testInstrumentationRunnerArguments.ohrbitServer=http://localhost:$(PORT) \
+	  -Pandroid.testInstrumentationRunnerArguments.ohrbitUser=$(ADMIN_USER) \
+	  -Pandroid.testInstrumentationRunnerArguments.ohrbitPassword=$(ADMIN_PASS)

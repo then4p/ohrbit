@@ -264,6 +264,20 @@ class PlaybackCoordinator(
         }
     }
 
+    /**
+     * Drops [bookId] from the player if it's loaded, without saving its position (its progress is
+     * being reset). The bottom bar's player goes away with it.
+     */
+    fun unload(bookId: Int) {
+        if (loaded?.bookId != bookId && _state.value?.bookId != bookId) return
+        loaded = null // first, so the pause below doesn't save a position
+        exo?.stop()
+        exo?.clearMediaItems()
+        readAhead.stop()
+        _state.value = null
+        if (prefs.getInt(KEY_LAST_BOOK, -1) == bookId) prefs.edit { remove(KEY_LAST_BOOK) }
+    }
+
     /** Called on sign-out. */
     fun reset() {
         exo?.stop()

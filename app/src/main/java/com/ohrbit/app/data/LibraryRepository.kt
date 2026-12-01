@@ -2,7 +2,10 @@ package com.ohrbit.app.data
 
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -189,6 +192,40 @@ class LibraryRepository(
 
     private suspend fun remember(cards: List<BookCard>, extra: (LibrarySnapshot) -> LibrarySnapshot = { it }) {
         _snapshot.value = snapshotStore.update { s -> extra(s.copy(books = s.books + cards.associateBy(BookCard::id))) }
+    }
+
+    /** A book's status changed here; [reset] means its progress and history were cleared too. */
+    data class BookChange(val id: Int, val status: String, val reset: Boolean = false) {
+        fun apply(card: BookCard): BookCard =
+            if (card.id != id) card
+            else card.copy(readStatus = UserBookStatus(status), readingProgress = if (reset) null else card.readingProgress)
+    }
+
+    private val _changes = MutableSharedFlow<BookChange>(extraBufferCapacity = 16)
+    /** Screens patch their lists with these instead of reloading. */
+    val changes: SharedFlow<BookChange> = _changes.asSharedFlow()
+
+    /** Marks a book listened or not, on the server first, then in what's saved and shown. */
+    suspend fun setListened(card: BookCard, listened: Boolean) {
+        val status = when {
+            listened -> "read"
+            (card.readingProgress ?: 0.0) > 0.0 -> "reading"
+            else -> "unread"
+        }
+        api.setReadStatus(card.id, status)
+        val change = BookChange(card.id, status)
+        remember(listOf(change.apply(_snapshot.value.books[card.id] ?: card)))
+        _changes.emit(change)
+    }
+
+    /** Resets a book on the server: no progress, no listening history, not listened. */
+    suspend fun resetProgress(card: BookCard) {
+        api.resetReadingState(card.id)
+        val change = BookChange(card.id, "unread", reset = true)
+        remember(listOf(change.apply(_snapshot.value.books[card.id] ?: card))) { s ->
+            s.copy(inProgressIds = s.inProgressIds - card.id, historyIds = s.historyIds - card.id)
+        }
+        _changes.emit(change)
     }
 
     suspend fun clear() {

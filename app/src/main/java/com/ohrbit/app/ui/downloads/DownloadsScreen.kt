@@ -1,5 +1,6 @@
 package com.ohrbit.app.ui.downloads
 
+import com.ohrbit.app.ui.common.bookClick
 import com.ohrbit.app.ui.common.WavyBar
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
@@ -46,6 +48,7 @@ import com.ohrbit.app.media.BookDownload
 import com.ohrbit.app.ui.common.BookCover
 import com.ohrbit.app.ui.common.appContainer
 import com.ohrbit.app.ui.common.formatBytes
+import com.ohrbit.app.ui.home.AccountButton
 import com.ohrbit.app.ui.home.EmptyState
 import com.ohrbit.app.ui.main.Navigator
 import kotlinx.coroutines.Dispatchers
@@ -55,11 +58,20 @@ import kotlinx.coroutines.withContext
 fun DownloadsScreen(navigator: Navigator) {
     val c = appContainer()
     val downloads by c.downloads.books.collectAsStateWithLifecycle()
+    val snapshot by c.library.snapshot.collectAsStateWithLifecycle()
     var confirmRemove by remember { mutableStateOf<Int?>(null) }
     val streamBytes by produceState(0L, downloads) { value = withContext(Dispatchers.IO) { c.caches.streamCache.cacheSpace } }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-        Text("Downloads", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp))
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().height(64.dp).padding(start = 4.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.IconButton(onClick = navigator.back) {
+                Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+            }
+            Text("Downloads", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 4.dp))
+        }
         val list = downloads.values.sortedWith(compareBy<BookDownload> { it.state == BookDownload.State.Completed }.thenBy { c.library.cachedCard(it.bookId)?.displayTitle })
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
@@ -92,9 +104,9 @@ fun DownloadsScreen(navigator: Navigator) {
                 )
             }
             items(list, key = { it.bookId }) { d ->
-                val card = c.library.cachedCard(d.bookId)
+                val card = snapshot.books[d.bookId] ?: c.library.cachedCard(d.bookId)
                 ListItem(
-                    modifier = Modifier.animateItem().clickable { navigator.openBook(d.bookId) }.padding(horizontal = 4.dp),
+                    modifier = Modifier.animateItem().bookClick(card) { navigator.openBook(d.bookId) }.padding(horizontal = 4.dp),
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
                     leadingContent = {
                         BookCover(d.bookId, card?.displayTitle ?: "", card?.hasCover ?: false, card?.coverVersion, Modifier.size(56.dp), RoundedCornerShape(10.dp), finished = card?.isFinished == true)

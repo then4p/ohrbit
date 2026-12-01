@@ -73,7 +73,12 @@ data class BookCard(
 ) {
     val displayTitle: String get() = title?.takeIf { it.isNotBlank() } ?: "Untitled"
     val authorLine: String get() = authors.joinToString(", ")
-    val isFinished: Boolean get() = readStatus?.status == "read" || (readingProgress ?: 0.0) >= 99.5
+    /** Marked read, or (with no status set) listened to the end. Marking a book not listened overrides its progress. */
+    val isFinished: Boolean get() = when (readStatus?.status) {
+        "read" -> true
+        null -> (readingProgress ?: 0.0) >= 99.5
+        else -> false
+    }
 }
 
 @Serializable
