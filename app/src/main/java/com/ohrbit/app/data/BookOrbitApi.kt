@@ -57,13 +57,17 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
         .authenticator(TokenRefreshAuthenticator())
         .build()
 
+    /** The stored sign-in whose server [url] belongs to (any provider, so background work for one keeps working while another is shown). */
+    private fun sessionForUrl(url: String): Session? =
+        sessions.current?.takeIf { url.isUnder(it.baseUrl) } ?: sessions.all().firstOrNull { url.isUnder(it.baseUrl) }
+
+    private fun String.isUnder(base: String) = startsWith(base) && (length == base.length || this[base.length] in "/?#")
+
     private inner class AuthInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val req = chain.request()
-            val session = sessions.current
-            if (session == null || req.header("Authorization") != null || !req.url.toString().startsWith(session.baseUrl)) {
-                return chain.proceed(req)
-            }
+            val session = sessionForUrl(req.url.toString())
+            if (session == null || req.header("Authorization") != null) return chain.proceed(req)
             return chain.proceed(req.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build())
         }
     }
@@ -75,7 +79,7 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
             if (response.priorResponse != null) return null // already retried once
             val sent = response.request.header("Authorization")?.removePrefix("Bearer ") ?: return null
             synchronized(lock) {
-                val session = sessions.current ?: return null
+                val session = sessionForUrl(response.request.url.toString()) ?: return null
                 // Another request refreshed while this one was in flight: just retry with the new token.
                 if (session.accessToken != sent) {
                     return response.request.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build()
@@ -83,29 +87,23 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
                 val refreshed = try {
                     refreshBlocking(session)
                 } catch (e: ApiException) {
-                    if (e.code == 401 || e.code == 403) sessions.markNeedsReauth()
+                    if (e.code == 401 || e.code == 403) sessions.markNeedsReauth(session.provider)
                     return null
                 } catch (_: IOException) {
                     return null
                 }
-                sessions.updateTokens(refreshed.accessToken, refreshed.refreshToken)
-                return response.request.newBuilder().header("Authorization", "Bearer ${refreshed.accessToken}").build()
+                sessions.updateTokens(refreshed.first, refreshed.second, session.provider)
+                return response.request.newBuilder().header("Authorization", "Bearer ${refreshed.first}").build()
             }
         }
     }
 
-    private fun refreshBlocking(session: Session): NativeAuthResponse {
-        val body = AppJson.encodeToString(RefreshRequest.serializer(), RefreshRequest(session.refreshToken))
-        val req = Request.Builder()
-            .url(session.baseUrl + API_PREFIX + "/auth/refresh")
-            .post(body.toRequestBody(JSON_TYPE))
-            .build()
-        plain.newCall(req).execute().use { resp ->
-            val text = resp.body.string()
-            if (!resp.isSuccessful) throw apiError(resp.code, text)
-            return AppJson.decodeFromString(NativeAuthResponse.serializer(), text)
-        }
-    }
+    /** New (access, refresh) tokens for [session], from its provider's API. */
+    private fun refreshBlocking(session: Session): Pair<String, String?> =
+        (backendFor(session.provider) ?: throw IOException("No API for ${session.provider}")).refreshTokensBlocking(session)
+
+    /** Each provider's API, for token refresh. Set once by the container (the APIs need this class first). */
+    @Volatile var backendFor: (Provider) -> BackendApi? = { null }
 }
 
 internal fun apiError(code: Int, body: String): ApiException {
@@ -119,10 +117,45 @@ internal fun apiError(code: Int, body: String): ApiException {
 }
 
 /** Typed BookOrbit endpoints. All calls run on the IO dispatcher and throw [IOException]s. */
-class BookOrbitApi(private val clients: HttpClients, private val sessions: SessionStore) {
+class BookOrbitApi(private val clients: HttpClients, private val sessions: SessionStore) : BackendApi {
+
+    override val provider = Provider.BookOrbit
+
+    private val session: Session? get() = sessions.sessionFor(Provider.BookOrbit)
 
     private val base: String
-        get() = (sessions.current ?: throw ApiException(401, "Not signed in")).baseUrl + API_PREFIX
+        get() = (session ?: throw ApiException(401, "Not signed in")).baseUrl + API_PREFIX
+
+    override fun refreshTokensBlocking(session: Session): Pair<String, String?> {
+        val body = AppJson.encodeToString(RefreshRequest.serializer(), RefreshRequest(session.refreshToken))
+        val req = Request.Builder()
+            .url(session.baseUrl + API_PREFIX + "/auth/refresh")
+            .post(body.toRequestBody(JSON_TYPE))
+            .build()
+        return clients.plain.newCall(req).execute().use { resp ->
+            val text = resp.body.string()
+            if (!resp.isSuccessful) throw apiError(resp.code, text)
+            val r = AppJson.decodeFromString(NativeAuthResponse.serializer(), text)
+            r.accessToken to r.refreshToken
+        }
+    }
+
+    override suspend fun serverInfo(baseUrl: String): ServerInfo {
+        val options = loginOptions(baseUrl)
+        val setup = runCatching { setupStatus(baseUrl) }.getOrNull()
+        return ServerInfo(options, needsSetup = setup?.needsSetup == true)
+    }
+
+    override suspend fun signIn(baseUrl: String, username: String, password: String): SignIn {
+        val auth = login(baseUrl, username, password)
+        val user = auth.user
+        if (user?.isDefaultPassword == true) {
+            return SignIn(Session(baseUrl, user.username, user.name, "", "", provider), isDefaultPassword = true)
+        }
+        val refresh = auth.refreshToken ?: throw ApiException(500, "The server didn't issue a device token.")
+        val name = user?.username ?: username.trim()
+        return SignIn(Session(baseUrl, name, user?.name?.ifBlank { null } ?: name, auth.accessToken, refresh, provider))
+    }
 
     suspend fun loginOptions(baseUrl: String): LoginOptions =
         getPlain(baseUrl + API_PREFIX + "/auth/login-options", LoginOptions.serializer())
@@ -141,8 +174,8 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
         }
     }
 
-    suspend fun logout() {
-        val s = sessions.current ?: return
+    override suspend fun logout() {
+        val s = session ?: return
         runCatching {
             withContext(Dispatchers.IO) {
                 val body = AppJson.encodeToString(RefreshRequest.serializer(), RefreshRequest(s.refreshToken))
@@ -154,35 +187,35 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
 
     suspend fun me(): AuthUser = get("/auth/me", AuthUser.serializer())
 
-    suspend fun queryBooks(query: BookQuery): BooksPage =
+    override suspend fun queryBooks(query: BookQuery): BooksPage =
         send("POST", "/books/query", AppJson.encodeToString(BookQuery.serializer(), query), BooksPage.serializer())!!
 
-    suspend fun bookDetail(id: Int): BookDetail = get("/books/$id", BookDetail.serializer())
+    override suspend fun bookDetail(id: Int): BookDetail = get("/books/$id", BookDetail.serializer())
 
-    suspend fun manifest(bookId: Int): AudiobookManifest = get("/audiobooks/$bookId/manifest", AudiobookManifest.serializer())
+    override suspend fun manifest(bookId: Int): AudiobookManifest = get("/audiobooks/$bookId/manifest", AudiobookManifest.serializer())
 
     /** The server answers `null` when this user has never played the book. */
-    suspend fun playbackState(bookId: Int): PlaybackState? =
+    override suspend fun playbackState(bookId: Int): PlaybackState? =
         send("GET", "/audiobooks/$bookId/playback-state", null, PlaybackState.serializer())
 
-    suspend fun putPlaybackState(bookId: Int, state: PutPlaybackState): PlaybackState =
+    override suspend fun putPlaybackState(bookId: Int, state: PutPlaybackState): PlaybackState =
         send("PUT", "/audiobooks/$bookId/playback-state", AppJson.encodeToString(PutPlaybackState.serializer(), state), PlaybackState.serializer())!!
 
     /** Sets this user's read status for a book ("read", "reading", "unread", ...). */
-    suspend fun setReadStatus(bookId: Int, status: String) {
+    override suspend fun setReadStatus(bookId: Int, status: String) {
         send("PATCH", "/books/$bookId/status", """{"status":"$status"}""", kotlinx.serialization.json.JsonElement.serializer())
     }
 
     /** Clears this user's progress, listening history and read status for a book (back to unread). */
-    suspend fun resetReadingState(bookId: Int) {
+    override suspend fun resetReadingState(bookId: Int) {
         send("POST", "/books/$bookId/reset-reading-state", "{}", kotlinx.serialization.json.JsonElement.serializer())
     }
 
-    suspend fun mediaOverlay(bookId: Int, fileId: Int): OverlayPlaylist =
+    override suspend fun mediaOverlay(bookId: Int, fileId: Int): OverlayPlaylist =
         get("/epub/$bookId/media-overlay?fileId=$fileId", OverlayPlaylist.serializer())
 
     /** A file inside a book's EPUB (a chapter's XHTML, for example), as text. */
-    suspend fun epubText(bookId: Int, fileId: Int, href: String): String = withContext(Dispatchers.IO) {
+    override suspend fun epubText(bookId: Int, fileId: Int, href: String): String = withContext(Dispatchers.IO) {
         val path = href.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
         val req = Request.Builder().url("$base/epub/$bookId/file/$path?fileId=$fileId").build()
         clients.authed.newCall(req).await().use { resp ->
@@ -192,10 +225,10 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
         }
     }
 
-    fun assetUrl(baseUrl: String, bookId: Int, assetId: String) = "$baseUrl$API_PREFIX/audiobooks/$bookId/assets/$assetId/content"
+    override fun assetUrl(baseUrl: String, bookId: Int, assetId: String) = "$baseUrl$API_PREFIX/audiobooks/$bookId/assets/$assetId/content"
 
-    fun coverUrl(bookId: Int, version: String, thumbnail: Boolean): String? {
-        val s = sessions.current ?: return null
+    override fun coverUrl(bookId: Int, version: String, thumbnail: Boolean): String? {
+        val s = session ?: return null
         val kind = if (thumbnail) "thumbnail" else "cover"
         return "${s.baseUrl}$API_PREFIX/books/$bookId/$kind?t=${java.net.URLEncoder.encode(version, "UTF-8")}"
     }

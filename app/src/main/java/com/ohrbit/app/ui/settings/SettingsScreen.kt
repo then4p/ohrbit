@@ -69,13 +69,16 @@ import com.ohrbit.app.data.SeekBarScope
 import com.ohrbit.app.data.SEEK_WINDOW_CHOICES
 import androidx.compose.material.icons.rounded.Timelapse
 import com.ohrbit.app.ui.common.appContainer
+import com.ohrbit.app.ui.common.ProviderLogo
+import com.ohrbit.app.data.Provider
+import androidx.compose.foundation.selection.selectableGroup
 import com.ohrbit.app.ui.common.formatBytes
 import com.ohrbit.app.ui.main.Navigator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Dialog { LibraryLayout, SeekBar, ReadAhead, CacheSize, SkipBack, SkipForward, SignOut, ClearCache, SeekWindow }
+private enum class Dialog { LibraryLayout, SeekBar, ReadAhead, CacheSize, SkipBack, SkipForward, SignOut, ClearCache, SeekWindow, SwitchServer }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +86,7 @@ fun SettingsScreen(navigator: Navigator) {
     val c = appContainer()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val session by c.sessions.session.collectAsStateWithLifecycle()
+    val provider by c.activeProvider.collectAsStateWithLifecycle()
     val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<Dialog?>(null) }
@@ -133,6 +137,12 @@ fun SettingsScreen(navigator: Navigator) {
                     },
                 )
             }
+            ListItem(
+                leadingContent = { ProviderLogo(provider, 24.dp) },
+                headlineContent = { Text("Switch server") },
+                supportingContent = { Text(provider.label) },
+                modifier = Modifier.clickable { dialog = Dialog.SwitchServer },
+            )
             Item(Icons.AutoMirrored.Rounded.Logout, "Sign out", null) { dialog = Dialog.SignOut }
 
             Header("Appearance")
@@ -189,7 +199,7 @@ fun SettingsScreen(navigator: Navigator) {
             Item(Icons.Rounded.DeleteSweep, "Clear read-ahead cache", null) { dialog = Dialog.ClearCache }
 
             Header("About")
-            ListItem(headlineContent = { Text("Orbit for BookOrbit") }, supportingContent = { Text("Version ${BuildConfigInfo.versionName(c)}") })
+            ListItem(headlineContent = { Text("Ohrbit") }, supportingContent = { Text("Version ${BuildConfigInfo.versionName(c)}") })
         }
     }
 
@@ -219,8 +229,8 @@ fun SettingsScreen(navigator: Navigator) {
             onPick = { v -> c.settings.update { it.copy(skipForwardSec = v) } }, onDismiss = { dialog = null })
         Dialog.SignOut -> AlertDialog(
             onDismissRequest = { dialog = null },
-            title = { Text("Sign out?") },
-            text = { Text("Your listening progress is safe on your server. Downloads and saved audio will be removed from this phone.") },
+            title = { Text("Sign out of ${provider.label}?") },
+            text = { Text("Your listening progress is safe on your server. Downloads and saved audio from ${provider.label} will be removed from this phone.") },
             confirmButton = {
                 TextButton(onClick = {
                     dialog = null
@@ -244,6 +254,36 @@ fun SettingsScreen(navigator: Navigator) {
                 }) { Text("Clear") }
             },
             dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
+        )
+        Dialog.SwitchServer -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text("Switch server") },
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    Provider.entries.forEach { p ->
+                        val account = c.sessionFor(p)
+                        Row(
+                            Modifier.fillMaxWidth().selectable(p == provider, role = Role.RadioButton) {
+                                dialog = null
+                                scope.launch { c.switchProvider(p) }
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProviderLogo(p, 32.dp)
+                            Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                                Text(p.label, style = MaterialTheme.typography.bodyLarge)
+                                // Says what tapping it does: go back to an account, or set one up.
+                                Text(
+                                    account?.displayName ?: "Not set up yet",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            RadioButton(selected = p == provider, onClick = null)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
         )
         null -> {}
     }

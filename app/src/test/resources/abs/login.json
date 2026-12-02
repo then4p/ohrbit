@@ -1,0 +1,51 @@
+{
+ "user": {
+  "id": "91e2f21f-dc53-4469-b5c8-86dbd3ecfece",
+  "username": "admin",
+  "email": null,
+  "type": "root",
+  "token": "fake-token",
+  "mediaProgress": [
+   {
+    "id": "5f8deb1b-064e-4b3b-a5d4-689afac6d3e7",
+    "userId": "91e2f21f-dc53-4469-b5c8-86dbd3ecfece",
+    "libraryItemId": "0cf068ae-eaef-41d7-9d1b-13828d2d72a1",
+    "episodeId": null,
+    "mediaItemId": "5cb59d7f-ac66-4edc-8b14-15b93de0b337",
+    "mediaItemType": "book",
+    "duration": 720,
+    "progress": 0.0417,
+    "currentTime": 30,
+    "isFinished": false,
+    "hideFromContinueListening": false,
+    "ebookLocation": null,
+    "ebookProgress": 0,
+    "lastUpdate": 1796200721139,
+    "startedAt": 1796200721138,
+    "finishedAt": null
+   }
+  ],
+  "seriesHideFromContinueListening": [],
+  "bookmarks": [],
+  "isActive": true,
+  "isLocked": false,
+  "lastSeen": null,
+  "createdAt": 1796200675840,
+  "permissions": {
+   "download": true,
+   "update": true,
+   "delete": true,
+   "upload": true,
+   "createEreader": true,
+   "accessAllLibraries": true,
+   "accessAllTags": true,
+   "accessExplicitContent": true,
+   "selectedTagsNotAccessible": false
+  },
+  "librariesAccessible": [],
+  "itemTagsSelected": [],
+  "hasOpenIDLink": false,
+  "refreshToken": "fake-refreshToken",
+  "accessToken": "fake-accessToken"
+ }
+}

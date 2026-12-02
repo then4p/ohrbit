@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -118,7 +117,7 @@ private fun GeneratedCover(title: String, modifier: Modifier, titleSize: Dp) {
     ) {
         if (titleSize > 0.dp) {
             Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.Headphones, null, tint = fg.copy(alpha = 0.7f), modifier = Modifier.size(titleSize * 1.4f))
+                OhrbitMark(fg.copy(alpha = 0.7f), Modifier.size(titleSize * 1.6f))
                 Text(
                     title,
                     color = fg,
@@ -132,7 +131,7 @@ private fun GeneratedCover(title: String, modifier: Modifier, titleSize: Dp) {
                 )
             }
         } else {
-            Icon(Icons.Rounded.Headphones, null, tint = fg.copy(alpha = 0.7f), modifier = Modifier.fillMaxSize(0.4f))
+            OhrbitMark(fg.copy(alpha = 0.7f), Modifier.fillMaxSize(0.5f))
         }
     }
 }

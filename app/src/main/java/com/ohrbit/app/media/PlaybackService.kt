@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -41,7 +42,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(container.caches.playerDataSourceFactory)
+                // Reads through the shown provider's caches (looked up per file, so a provider switch applies).
+                DefaultMediaSourceFactory(DataSource.Factory { container.caches.playerDataSourceFactory.createDataSource() })
                     .setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
             )
             .setAudioAttributes(

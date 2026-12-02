@@ -99,7 +99,6 @@ class HomeUi(
     val positions: Map<Int, LocalPosition>,
     val nowPlayingId: Int?,
     val isPlaying: Boolean,
-    val initial: String,
     val openBook: (Int) -> Unit,
     val openSettings: () -> Unit,
     val play: (BookCard) -> Unit,
@@ -246,7 +245,7 @@ internal fun EditorialHome(ui: HomeUi) {
                         "OHRBIT", style = MaterialTheme.typography.labelMedium, letterSpacing = 2.4.sp,
                         color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f),
                     )
-                    SyncAvatar(ui.initial, ui.openSettings)
+                    SyncAvatar(ui.openSettings)
                 }
                 Text(
                     greeting(), fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = (-0.6).sp, fontWeight = FontWeight.Normal,
@@ -347,7 +346,7 @@ internal fun ImmersiveHome(ui: HomeUi) {
     val hero = ui.hero
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            if (hero == null) PlainHeader(ui.initial, ui.openSettings)
+            if (hero == null) PlainHeader(ui.openSettings)
             else CoverThemed(hero.id, hero.hasCover, hero.coverVersion) { ImmersiveHero(ui, hero, pageColor) }
         }
         ui.notices(this)
@@ -428,7 +427,7 @@ private fun ImmersiveHero(ui: HomeUi, hero: BookCard, pageColor: Color) {
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Ohrbit", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = scheme.onSurface.copy(alpha = 0.8f), modifier = Modifier.weight(1f))
-            SyncAvatar(ui.initial, ui.openSettings)
+            SyncAvatar(ui.openSettings)
         }
         Text("CONTINUE LISTENING", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.4.sp, color = scheme.primary, modifier = Modifier.padding(top = 4.dp))
         BookCover(
@@ -481,7 +480,7 @@ internal fun CarouselHome(ui: HomeUi) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Ohrbit", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                SyncAvatar(ui.initial, ui.openSettings)
+                SyncAvatar(ui.openSettings)
             }
         }
         ui.notices(this)
@@ -573,7 +572,7 @@ internal fun CalmHome(ui: HomeUi) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Ohrbit", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                SyncAvatar(ui.initial, ui.openSettings)
+                SyncAvatar(ui.openSettings)
             }
         }
         ui.notices(this)
@@ -693,7 +692,7 @@ internal fun TonalHome(ui: HomeUi) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Ohrbit", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp, modifier = Modifier.weight(1f))
-                SyncAvatar(ui.initial, ui.openSettings)
+                SyncAvatar(ui.openSettings)
             }
         }
         ui.notices(this)
@@ -762,7 +761,7 @@ private fun TonalHero(ui: HomeUi, hero: BookCard) {
 internal fun ClassicHome(ui: HomeUi) {
     val hero = ui.hero
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { PlainHeader(ui.initial, ui.openSettings) }
+        item { PlainHeader(ui.openSettings) }
         ui.notices(this)
         if (hero != null) {
             item { SectionTitle("Continue listening") }

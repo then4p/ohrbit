@@ -310,12 +310,12 @@ class ReadAlongBook(
  * disk, so the text view also works offline once a book has been opened with a connection.
  */
 class ReadAlongRepository(
-    context: Context,
-    private val api: BookOrbitApi,
+    /** This provider's read-along directory. */
+    private val root: File,
+    private val api: BackendApi,
     private val library: LibraryRepository,
     private val scope: CoroutineScope,
 ) {
-    private val root = File(context.filesDir, "readalong")
     private val mutex = Mutex()
     private val books = ConcurrentHashMap<String, ReadAlongBook>()
     private val text = object : LinkedHashMap<String, List<ReadAlongParagraph>>(16, 0.75f, true) {
@@ -357,6 +357,7 @@ class ReadAlongRepository(
 
     /** Loads the read-along for the playing book, or null if it has none or it can't be fetched. */
     suspend fun open(bookId: Int, audiobookMs: Long, chapters: List<ManifestChapter>): ReadAlongBook? {
+        if (!api.features.readAlong) return null
         for ((owner, src) in candidates(bookId)) load(owner, src, audiobookMs, chapters)?.let { return it }
         return null
     }

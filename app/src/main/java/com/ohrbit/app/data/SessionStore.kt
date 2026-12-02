@@ -14,81 +14,125 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** A signed-in connection to one BookOrbit server. */
+/** A signed-in connection to one server. */
 data class Session(
     val baseUrl: String,
     val username: String,
     val displayName: String,
     val accessToken: String,
+    /** Empty when the server issued a single long-lived token (older Audiobookshelf). */
     val refreshToken: String,
+    val provider: Provider = Provider.BookOrbit,
 )
 
 /**
- * Persists the server address and credentials. Tokens are encrypted with an AES-GCM key that lives
- * in the Android Keystore and never leaves it, so a copied prefs file is useless on its own.
+ * Persists one sign-in per [Provider] and which provider is active. Tokens are encrypted with an
+ * AES-GCM key that lives in the Android Keystore and never leaves it, so a copied prefs file is
+ * useless on its own.
+ *
+ * BookOrbit keeps the keys it had before providers existed, so existing sign-ins carry over.
  */
 class SessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
     private val cipher = TokenCipher()
 
-    private val _session = MutableStateFlow(load())
+    private val _active = MutableStateFlow(Provider.of(prefs.getString(KEY_ACTIVE, null)) ?: Provider.DEFAULT)
+    /** The provider the app is showing. Switching doesn't sign out of the other one. */
+    val activeProvider: StateFlow<Provider> = _active.asStateFlow()
+
+    private val sessions = java.util.concurrent.ConcurrentHashMap<Provider, Session>().apply {
+        Provider.entries.forEach { p -> load(p)?.let { put(p, it) } }
+    }
+
+    private val _session = MutableStateFlow(sessions[_active.value])
+    /** The active provider's sign-in. */
     val session: StateFlow<Session?> = _session.asStateFlow()
 
     /** True once a refresh was rejected: the user has to sign in again (playback of downloads still works). */
-    private val _needsReauth = MutableStateFlow(prefs.getBoolean(KEY_NEEDS_REAUTH, false))
+    private val _needsReauth = MutableStateFlow(needsReauth(_active.value))
     val needsReauth: StateFlow<Boolean> = _needsReauth.asStateFlow()
 
     val current: Session? get() = _session.value
 
-    fun save(session: Session) {
-        prefs.edit {
-            putString(KEY_URL, session.baseUrl)
-            putString(KEY_USER, session.username)
-            putString(KEY_NAME, session.displayName)
-            putString(KEY_ACCESS, cipher.encrypt(session.accessToken))
-            putString(KEY_REFRESH, cipher.encrypt(session.refreshToken))
-            putBoolean(KEY_NEEDS_REAUTH, false)
-        }
-        _session.value = session
-        _needsReauth.value = false
+    fun sessionFor(provider: Provider): Session? = sessions[provider]
+
+    /** Every stored sign-in (for matching a request to its server). */
+    fun all(): Collection<Session> = sessions.values
+
+    fun setActive(provider: Provider) {
+        prefs.edit { putString(KEY_ACTIVE, provider.id) }
+        _active.value = provider
+        publish()
     }
 
-    fun updateTokens(access: String, refresh: String?) {
-        val s = _session.value ?: return
+    /** Saves [session] in its provider's slot; it doesn't change which provider is active. */
+    fun save(session: Session) {
+        val k = Keys(session.provider)
+        prefs.edit {
+            putString(k.url, session.baseUrl)
+            putString(k.user, session.username)
+            putString(k.name, session.displayName)
+            putString(k.access, cipher.encrypt(session.accessToken))
+            putString(k.refresh, cipher.encrypt(session.refreshToken))
+            putBoolean(k.reauth, false)
+        }
+        sessions[session.provider] = session
+        publish()
+    }
+
+    fun updateTokens(access: String, refresh: String?, provider: Provider = _active.value) {
+        val s = sessions[provider] ?: return
         save(s.copy(accessToken = access, refreshToken = refresh ?: s.refreshToken))
     }
 
-    fun markNeedsReauth() {
-        prefs.edit { putBoolean(KEY_NEEDS_REAUTH, true) }
-        _needsReauth.value = true
+    fun markNeedsReauth(provider: Provider = _active.value) {
+        prefs.edit { putBoolean(Keys(provider).reauth, true) }
+        publish()
     }
 
-    fun clear() {
-        prefs.edit { clear() }
-        _session.value = null
-        _needsReauth.value = false
+    /** Forgets the sign-in of [provider] (the active one by default). */
+    fun clear(provider: Provider = _active.value) {
+        val k = Keys(provider)
+        prefs.edit { listOf(k.url, k.user, k.name, k.access, k.refresh, k.reauth).forEach(::remove) }
+        sessions.remove(provider)
+        publish()
     }
 
-    private fun load(): Session? {
-        val url = prefs.getString(KEY_URL, null) ?: return null
-        val access = prefs.getString(KEY_ACCESS, null)?.let(cipher::decrypt) ?: return null
-        val refresh = prefs.getString(KEY_REFRESH, null)?.let(cipher::decrypt) ?: return null
+    private fun publish() {
+        _session.value = sessions[_active.value]
+        _needsReauth.value = needsReauth(_active.value)
+    }
+
+    private fun needsReauth(p: Provider) = prefs.getBoolean(Keys(p).reauth, false)
+
+    private fun load(provider: Provider): Session? {
+        val k = Keys(provider)
+        val url = prefs.getString(k.url, null) ?: return null
+        val access = prefs.getString(k.access, null)?.let(cipher::decrypt) ?: return null
+        val refresh = prefs.getString(k.refresh, null)?.let(cipher::decrypt) ?: return null
         return Session(
             baseUrl = url,
-            username = prefs.getString(KEY_USER, "").orEmpty(),
-            displayName = prefs.getString(KEY_NAME, "").orEmpty(),
+            username = prefs.getString(k.user, "").orEmpty(),
+            displayName = prefs.getString(k.name, "").orEmpty(),
             accessToken = access,
             refreshToken = refresh,
+            provider = provider,
         )
     }
 
+    /** The original provider keeps the keys from before providers existed; others are prefixed with their id. */
+    private class Keys(p: Provider) {
+        private val pre = if (p.legacyStorage) "" else p.id + "."
+        val url = pre + "base_url"
+        val user = pre + "username"
+        val name = pre + "display_name"
+        val access = pre + "access_token"
+        val refresh = pre + "refresh_token"
+        val reauth = pre + "needs_reauth"
+    }
+
     private companion object {
-        const val KEY_URL = "base_url"
-        const val KEY_USER = "username"
-        const val KEY_NAME = "display_name"
-        const val KEY_ACCESS = "access_token"
-        const val KEY_REFRESH = "refresh_token"
-        const val KEY_NEEDS_REAUTH = "needs_reauth"
+        const val KEY_ACTIVE = "active_provider"
     }
 }
 

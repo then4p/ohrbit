@@ -1,6 +1,5 @@
 package com.ohrbit.app.data
 
-import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,11 +48,12 @@ data class HomeContent(
  * home screen, library and downloaded books still work with no connection.
  */
 class LibraryRepository(
-    context: Context,
-    private val api: BookOrbitApi,
+    /** This provider's library directory. */
+    private val dir: File,
+    private val api: BackendApi,
     private val scope: CoroutineScope,
 ) {
-    private val dir = File(context.filesDir, "library").apply { mkdirs() }
+    init { dir.mkdirs() }
     private val snapshotStore = JsonFileStore(File(dir, "snapshot.json"), LibrarySnapshot.serializer()) { LibrarySnapshot() }
     private val manifestStore = JsonFileStore(
         File(dir, "manifests.json"),

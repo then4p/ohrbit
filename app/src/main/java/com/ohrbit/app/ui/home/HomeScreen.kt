@@ -60,7 +60,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -180,7 +179,6 @@ fun HomeScreen(navigator: Navigator) {
     LaunchedEffect(nowPlaying?.isPlaying) { if (nowPlaying?.isPlaying == false && state.content != null) vm.refresh() }
 
     val content = state.content
-    val initial = (session?.displayName ?: "?").take(1).uppercase()
     // Banners go right under each layout's header.
     val notices: LazyListScope.() -> Unit = {
         if (needsReauth) item {
@@ -209,9 +207,9 @@ fun HomeScreen(navigator: Navigator) {
         val empty = content != null && content.continueListening.isEmpty() && content.history.isEmpty() && content.recentlyAdded.isEmpty()
         if (content == null || empty) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item { PlainHeader(initial, navigator.openSettings) }
+                item { PlainHeader(navigator.openSettings) }
                 notices()
-                if (content != null) item { EmptyState("No audiobooks yet", "Audiobooks you add to BookOrbit show up here.") }
+                if (content != null) item { EmptyState("No audiobooks yet", "Audiobooks you add to ${appContainer().activeProvider.value.label} show up here.") }
                 else if (!state.refreshing) item { EmptyState("Couldn't reach your server", "Pull down to try again.") }
             }
             return@PullToRefreshBox
@@ -228,7 +226,6 @@ fun HomeScreen(navigator: Navigator) {
         val ui = HomeUi(
             content = ordered, positions = positions,
             nowPlayingId = nowPlaying?.bookId, isPlaying = nowPlaying?.isPlaying == true,
-            initial = initial,
             openBook = navigator.openBook, openSettings = navigator.openSettings,
             play = { card ->
                 if (nowPlaying?.bookId == card.id) {
@@ -251,17 +248,17 @@ fun HomeScreen(navigator: Navigator) {
     }
 }
 
-/** The original header: app name with a headphones mark, and the account avatar. */
+/** The original header: app name with its logo, and the account avatar. */
 @Composable
-internal fun PlainHeader(initial: String, openSettings: () -> Unit) {
+internal fun PlainHeader(openSettings: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        com.ohrbit.app.ui.common.OhrbitLogo(28.dp)
         Spacer(Modifier.width(10.dp))
         Text("Ohrbit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        SyncAvatar(initial, onClick = openSettings)
+        SyncAvatar(onClick = openSettings)
     }
 }
 
@@ -319,10 +316,11 @@ fun Banner(title: String, body: String, icon: Boolean = false, action: String? =
 }
 
 @Composable
-fun EmptyState(title: String, body: String, icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Rounded.Headphones) {
+fun EmptyState(title: String, body: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(72.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+            if (icon != null) Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+            else com.ohrbit.app.ui.common.OhrbitMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(40.dp))
         }
         Spacer(Modifier.height(20.dp))
         Text(title, style = MaterialTheme.typography.titleMedium)
@@ -343,13 +341,13 @@ fun EmptyState(title: String, body: String, icon: androidx.compose.ui.graphics.v
 /** The account avatar that opens Settings, the same in every tab's header. */
 @Composable
 fun AccountButton(openSettings: () -> Unit) {
-    val session by appContainer().sessions.session.collectAsStateWithLifecycle()
-    SyncAvatar((session?.displayName ?: "?").take(1).uppercase(), openSettings)
+    SyncAvatar(openSettings)
 }
 
 @Composable
-internal fun SyncAvatar(initial: String, onClick: () -> Unit) {
+internal fun SyncAvatar(onClick: () -> Unit) {
     val c = appContainer()
+    val provider by c.activeProvider.collectAsStateWithLifecycle()
     val activity = c.serverActivity
     var spinning by remember { mutableStateOf(false) }
     var spinningSince by remember { mutableLongStateOf(0L) }
@@ -403,13 +401,11 @@ internal fun SyncAvatar(initial: String, onClick: () -> Unit) {
         AnimatedVisibility(spinning, enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 1.1f)) {
             CircularWavyProgressIndicator(Modifier.size(44.dp), color = scheme.primary, trackColor = Color.Transparent, amplitude = com.ohrbit.app.ui.common.indeterminateAmplitude())
         }
-        Box(Modifier.size(32.dp).background(scheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-            // The initial steps aside while the cloud is centred over the avatar.
-            Text(
-                initial, style = MaterialTheme.typography.titleSmall, color = scheme.onPrimaryContainer,
-                modifier = Modifier.graphicsLayer { alpha = 1f - pop.value },
-            )
-        }
+        // Accounts have no profile pictures, so the avatar is the server's logo. It steps aside
+        // while the cloud is centred over it.
+        com.ohrbit.app.ui.common.ProviderLogo(
+            provider, 32.dp, Modifier.clip(CircleShape).graphicsLayer { alpha = 1f - pop.value },
+        )
         // Badge: centred on the avatar's lower-right edge (11 dp out from the middle on both
         // axes). At 15 dp it reaches 24 + 11 + 7.5 = 42.5 dp, inside the 48 dp box.
         Crossfade(connected, label = "connection") { state ->

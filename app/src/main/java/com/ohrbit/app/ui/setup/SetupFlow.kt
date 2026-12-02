@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.OfflinePin
@@ -89,6 +88,18 @@ import com.ohrbit.app.data.ApiException
 import com.ohrbit.app.data.BookQuery
 import com.ohrbit.app.data.Pagination
 import com.ohrbit.app.data.ProbeResult
+import com.ohrbit.app.data.Provider
+import com.ohrbit.app.ui.common.ProviderLogo
+import com.ohrbit.app.ui.common.OhrbitLogo
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import com.ohrbit.app.data.Rule
 import com.ohrbit.app.data.RuleGroup
 import com.ohrbit.app.data.Session
@@ -107,6 +118,9 @@ enum class SetupStep { Welcome, Server, SignIn, Done }
 
 data class SetupUiState(
     val step: SetupStep = SetupStep.Welcome,
+    val provider: Provider = Provider.DEFAULT,
+    /** Servers already signed in to, which the welcome step can go back to without setup. */
+    val signedIn: Set<Provider> = emptySet(),
     val serverInput: String = "",
     val probing: Boolean = false,
     val problem: ProbeResult.Problem? = null,
@@ -118,7 +132,14 @@ data class SetupUiState(
 )
 
 class SetupViewModel(private val c: AppContainer, resumeServer: String?) : ViewModel() {
-    private val _state = MutableStateFlow(SetupUiState(serverInput = resumeServer.orEmpty()))
+    private val _state = MutableStateFlow(
+        SetupUiState(
+            provider = c.activeProvider.value,
+            // Signing in again is for the shown server, so the others aren't offered.
+            signedIn = if (resumeServer != null) emptySet() else Provider.entries.filter { c.sessionFor(it) != null }.toSet(),
+            serverInput = resumeServer.orEmpty(),
+        )
+    )
     val state = _state.asStateFlow()
 
     init {
@@ -132,11 +153,26 @@ class SetupViewModel(private val c: AppContainer, resumeServer: String?) : ViewM
     fun go(step: SetupStep) = _state.update { it.copy(step = step, problem = null, signInError = null) }
     fun setServerInput(v: String) = _state.update { it.copy(serverInput = v, problem = null) }
 
+    fun pick(p: Provider) = _state.update { if (it.provider == p) it else it.copy(provider = p, problem = null, server = null) }
+
+    /** Welcome step: set up the chosen server, or go straight back to one already signed in. */
+    fun continueWelcome(onFinished: () -> Unit) {
+        val p = _state.value.provider
+        if (p in _state.value.signedIn) viewModelScope.launch { c.switchProvider(p); onFinished() }
+        else go(SetupStep.Server)
+    }
+
+    /** The address turned out to be another kind of server: switch to it and try again. */
+    fun switchTo(p: Provider, localNetworkAllowed: Boolean = true) {
+        pick(p)
+        connect(localNetworkAllowed)
+    }
+
     fun connect(localNetworkAllowed: Boolean = true) {
         if (_state.value.probing) return
         _state.update { it.copy(probing = true, problem = null) }
         viewModelScope.launch {
-            when (val r = c.probe.probe(_state.value.serverInput)) {
+            when (val r = c.probe.probe(_state.value.serverInput, _state.value.provider)) {
                 is ProbeResult.Found -> _state.update { it.copy(probing = false, server = r, step = SetupStep.SignIn) }
                 is ProbeResult.Problem -> {
                     val problem = if (!localNetworkAllowed) ProbeResult.Problem(
@@ -159,18 +195,13 @@ class SetupViewModel(private val c: AppContainer, resumeServer: String?) : ViewM
         _state.update { it.copy(signingIn = true, signInError = null) }
         viewModelScope.launch {
             try {
-                val auth = c.api.login(server.baseUrl, username, password)
-                val user = auth.user
-                if (user?.isDefaultPassword == true) {
+                val result = c.signIn(server.provider, server.baseUrl, username, password)
+                if (result.isDefaultPassword) {
                     _state.update {
-                        it.copy(signingIn = false, signInError = "This account still uses its temporary password. Sign in to BookOrbit in a browser to choose a new one, then try again.")
+                        it.copy(signingIn = false, signInError = "This account still uses its temporary password. Sign in to ${server.provider.label} in a browser to choose a new one, then try again.")
                     }
                     return@launch
                 }
-                val refresh = auth.refreshToken ?: throw ApiException(500, "The server didn't issue a device token.")
-                c.sessions.save(
-                    Session(server.baseUrl, user?.username ?: username.trim(), user?.name?.ifBlank { null } ?: user?.username ?: username.trim(), auth.accessToken, refresh)
-                )
                 val count = runCatching {
                     c.api.queryBooks(
                         BookQuery(
@@ -180,13 +211,13 @@ class SetupViewModel(private val c: AppContainer, resumeServer: String?) : ViewM
                     ).total
                 }.getOrNull()
                 _state.update {
-                    it.copy(signingIn = false, step = SetupStep.Done, userName = user?.name?.ifBlank { null } ?: username.trim(), bookCount = count)
+                    it.copy(signingIn = false, step = SetupStep.Done, userName = result.session.displayName, bookCount = count)
                 }
             } catch (e: ApiException) {
                 val msg = when {
                     e.code == 401 -> "That username and password didn't work. Check them and try again."
                     e.code == 429 -> "Too many attempts. Wait a minute, then try again."
-                    e.errorCode == "account_locked" -> "This account is locked. Ask your BookOrbit admin to unlock it."
+                    e.errorCode == "account_locked" -> "This account is locked. Ask your ${server.provider.label} admin to unlock it."
                     e.errorCode == "password_auth_disabled" -> "Password sign-in is turned off on this server."
                     else -> e.message ?: "Sign-in failed (HTTP ${e.code})."
                 }
@@ -227,7 +258,7 @@ fun SetupFlow(resumeServer: String? = null, onFinished: () -> Unit) {
                 label = "setup-step",
             ) { step ->
                 when (step) {
-                    SetupStep.Welcome -> WelcomeStep(onNext = { vm.go(SetupStep.Server) })
+                    SetupStep.Welcome -> WelcomeStep(state, onPick = vm::pick, onNext = { vm.continueWelcome(onFinished) })
                     SetupStep.Server -> {
                         val context = LocalContext.current
                         // Ask for local network access right before the first connection attempt,
@@ -237,7 +268,7 @@ fun SetupFlow(resumeServer: String? = null, onFinished: () -> Unit) {
                         }
                         ServerStep(state, vm::setServerInput, onConnect = {
                             if (LocalNetwork.granted(context)) vm.connect() else launcher.launch(LocalNetwork.PERMISSION)
-                        }, onBack = { vm.go(SetupStep.Welcome) })
+                        }, onSwitch = vm::switchTo, onBack = { vm.go(SetupStep.Welcome) })
                     }
                     SetupStep.SignIn -> SignInStep(state, vm::signIn, onBack = { vm.go(SetupStep.Server) })
                     SetupStep.Done -> DoneStep(state, onFinished)
@@ -250,7 +281,7 @@ fun SetupFlow(resumeServer: String? = null, onFinished: () -> Unit) {
 /** Android setup-wizard layout: icon, headline and body top-left; actions pinned to the bottom. */
 @Composable
 private fun StepScaffold(
-    icon: ImageVector,
+    icon: ImageVector?,
     title: String,
     body: String,
     primary: String,
@@ -266,10 +297,11 @@ private fun StepScaffold(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         ) {
             Spacer(Modifier.height(24.dp))
-            Box(
+            if (icon != null) Box(
                 Modifier.size(56.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                 contentAlignment = Alignment.Center,
             ) { Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp)) }
+            else OhrbitLogo(56.dp)
             Spacer(Modifier.height(24.dp))
             Text(title, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
@@ -296,17 +328,40 @@ private fun StepScaffold(
 }
 
 @Composable
-private fun WelcomeStep(onNext: () -> Unit) {
+private fun WelcomeStep(state: SetupUiState, onPick: (Provider) -> Unit, onNext: () -> Unit) {
     StepScaffold(
-        icon = Icons.Rounded.Headphones,
+        icon = null,
         title = "Welcome to Ohrbit",
-        body = "Listen to the audiobooks on your own BookOrbit server, with nothing in the way.",
-        primary = "Get started",
+        body = "Where are your audiobooks? You can add another server later in Settings.",
+        primary = "Continue with ${state.provider.label}",
         onPrimary = onNext,
     ) {
-        Feature(Icons.Rounded.Sync, "Pick up anywhere", "Your place is saved on your server and syncs with BookOrbit's other apps.")
-        Feature(Icons.Rounded.CloudDone, "Keeps playing offline", "Audio is saved ahead as you listen, so a dropped connection doesn't stop the story.")
-        Feature(Icons.Rounded.OfflinePin, "Take books with you", "Download whole books for flights and commutes.")
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Provider.entries.forEach { p -> ProviderRow(p, selected = p == state.provider) { onPick(p) } }
+        }
+    }
+}
+
+/** One server choice: its logo and name only. People know what their own server is. */
+@Composable
+private fun ProviderRow(provider: Provider, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val border by animateColorAsState(if (selected) colors.primary else colors.outlineVariant, label = "provider-border")
+    val fill by animateColorAsState(if (selected) colors.secondaryContainer else Color.Transparent, label = "provider-fill")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .border(2.dp, border, MaterialTheme.shapes.large)
+            .background(fill)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProviderLogo(provider, 40.dp)
+        Spacer(Modifier.width(16.dp))
+        Text(provider.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        RadioButton(selected = selected, onClick = null)
     }
 }
 
@@ -323,7 +378,8 @@ private fun Feature(icon: ImageVector, title: String, body: String) {
 }
 
 @Composable
-private fun ServerStep(state: SetupUiState, onInput: (String) -> Unit, onConnect: () -> Unit, onBack: () -> Unit) {
+private fun ServerStep(state: SetupUiState, onInput: (String) -> Unit, onConnect: () -> Unit, onSwitch: (Provider) -> Unit, onBack: () -> Unit) {
+    val label = state.provider.label
     var showHelp by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -331,7 +387,7 @@ private fun ServerStep(state: SetupUiState, onInput: (String) -> Unit, onConnect
     StepScaffold(
         icon = Icons.Rounded.Dns,
         title = "Connect to your server",
-        body = "Enter the address you use to open BookOrbit in a browser.",
+        body = "Enter the address you use to open $label in a browser.",
         primary = if (state.probing) "Connecting" else "Next",
         onPrimary = { keyboard?.hide(); onConnect() },
         primaryBusy = state.probing,
@@ -347,13 +403,19 @@ private fun ServerStep(state: SetupUiState, onInput: (String) -> Unit, onConnect
             leadingIcon = { Icon(Icons.Rounded.Link, null) },
             singleLine = true,
             isError = state.problem != null,
-            supportingText = { Text("For example https://books.example.com or 192.168.1.20:3000") },
+            supportingText = { Text("For example https://books.example.com or 192.168.1.20:${state.provider.defaultPort}") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onGo = { if (state.serverInput.isNotBlank()) { keyboard?.hide(); onConnect() } }),
             modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentType = ContentType("url") },
         )
         AnimatedVisibility(state.problem != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            state.problem?.let { Notice(Icons.Rounded.ErrorOutline, it.title, it.detail, error = true) }
+            state.problem?.let { problem ->
+                val other = problem.otherProvider
+                Notice(
+                    Icons.Rounded.ErrorOutline, problem.title, problem.detail, error = true,
+                    action = other?.let { "Use ${it.label}" to { onSwitch(it) } },
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         Row(
@@ -365,7 +427,7 @@ private fun ServerStep(state: SetupUiState, onInput: (String) -> Unit, onConnect
         }
         AnimatedVisibility(showHelp) {
             Text(
-                "It's what appears in your browser's address bar when you use BookOrbit. You can paste a whole link — " +
+                "It's what appears in your browser's address bar when you use $label. You can paste a whole link — " +
                     "Ohrbit works out the server from it.\n\nIf your server is only reachable at home, connect this phone to your home " +
                     "Wi-Fi or VPN (for example Tailscale or WireGuard) first.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -391,7 +453,7 @@ private fun SignInStep(state: SetupUiState, onSignIn: (String, String) -> Unit, 
     StepScaffold(
         icon = Icons.Rounded.AccountCircle,
         title = "Sign in",
-        body = "Use your BookOrbit account.",
+        body = "Use your ${server.provider.label} account.",
         primary = if (state.signingIn) "Signing in" else "Sign in",
         onPrimary = submit,
         primaryBusy = state.signingIn,
@@ -413,7 +475,7 @@ private fun SignInStep(state: SetupUiState, onSignIn: (String, String) -> Unit, 
                 Icons.Rounded.ErrorOutline,
                 "Password sign-in is turned off",
                 "This server only allows single sign-on${if (sso.isNotBlank()) " ($sso)" else ""}, which Ohrbit doesn't support yet. " +
-                    "Ask your BookOrbit admin to allow password sign-in.",
+                    "Ask your ${server.provider.label} admin to allow password sign-in.",
                 error = true,
             )
             return@StepScaffold
@@ -465,7 +527,7 @@ private fun DoneStep(state: SetupUiState, onFinished: () -> Unit) {
         title = "You're all set",
         body = when {
             count == null -> "You're signed in as ${state.userName}."
-            count == 0 -> "You're signed in as ${state.userName}, but there are no audiobooks in your libraries yet. Add some in BookOrbit and they'll show up here."
+            count == 0 -> "You're signed in as ${state.userName}, but there are no audiobooks in your libraries yet. Add some in ${state.provider.label} and they'll show up here."
             count == 1 -> "You're signed in as ${state.userName}, and there's 1 audiobook waiting for you."
             else -> "You're signed in as ${state.userName}, and there are $count audiobooks waiting for you."
         },
@@ -478,7 +540,7 @@ private fun DoneStep(state: SetupUiState, onFinished: () -> Unit) {
 }
 
 @Composable
-private fun Notice(icon: ImageVector, title: String, body: String, error: Boolean) {
+private fun Notice(icon: ImageVector, title: String, body: String, error: Boolean, action: Pair<String, () -> Unit>? = null) {
     val bg = if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
     val fg = if (error) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer
     Surface(color = bg, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
@@ -488,6 +550,9 @@ private fun Notice(icon: ImageVector, title: String, body: String, error: Boolea
                 Text(title, style = MaterialTheme.typography.titleSmall, color = fg)
                 Spacer(Modifier.height(2.dp))
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = fg)
+                action?.let { (label, onClick) ->
+                    TextButton(onClick = onClick, modifier = Modifier.padding(top = 4.dp).offset(x = (-12).dp)) { Text(label, color = fg) }
+                }
             }
         }
     }

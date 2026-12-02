@@ -2,7 +2,6 @@
 
 package com.ohrbit.app.media
 
-import android.content.Context
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -29,13 +28,18 @@ import java.util.TreeSet
  * the download manager write. That keeps writers from fighting over the same byte ranges, and
  * means a network failure mid-stream simply resumes from disk on the player's retry.
  */
-class MediaCaches(context: Context, httpClient: OkHttpClient, initialStreamCacheBytes: Long) {
-    val database = StandaloneDatabaseProvider(context)
-
-    val downloadCache: SimpleCache = SimpleCache(File(context.filesDir, "media/downloads"), NoOpCacheEvictor(), database)
+class MediaCaches(
+    /** This provider's media directory (holds `downloads` and `stream`). Each provider has its own. */
+    root: File,
+    /** Shared by every provider's caches and download index (each keeps its own tables). */
+    val database: StandaloneDatabaseProvider,
+    httpClient: OkHttpClient,
+    initialStreamCacheBytes: Long,
+) {
+    val downloadCache: SimpleCache = SimpleCache(File(root, "downloads"), NoOpCacheEvictor(), database)
 
     private val streamEvictor = AdjustableLruEvictor(initialStreamCacheBytes)
-    val streamCache: SimpleCache = SimpleCache(File(context.filesDir, "media/stream"), streamEvictor, database)
+    val streamCache: SimpleCache = SimpleCache(File(root, "stream"), streamEvictor, database)
 
     val httpFactory: DataSource.Factory = OkHttpDataSource.Factory(httpClient)
 

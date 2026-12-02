@@ -18,6 +18,7 @@ local.properties
 /testserver/.env
 /testserver/data
 /testserver/books
+/testserver/abs/data
 
 # Kotlin compiler caches
 .kotlin/

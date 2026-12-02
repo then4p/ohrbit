@@ -9,7 +9,11 @@ import android.content.Intent
 import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.DownloadManager
+import com.ohrbit.app.data.Provider
 import androidx.core.app.NotificationCompat
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
@@ -45,14 +49,25 @@ data class BookDownload(
     val fraction: Float get() = if (bytesTotal > 0) (bytesDownloaded.toFloat() / bytesTotal).coerceIn(0f, 1f) else 0f
 }
 
+/**
+ * One provider's downloads. Each provider has its own download cache, its own index in the shared
+ * database ([indexName]; the original provider keeps the default one) and its own [service] class.
+ */
 class DownloadTracker(
     private val context: Context,
     caches: MediaCaches,
     private val scope: CoroutineScope,
     wifiOnly: Boolean,
+    indexName: String,
+    private val service: Class<out DownloadService>,
 ) {
     val manager: DownloadManager = DownloadManager(
-        context, caches.database, caches.downloadCache, caches.httpFactory, Executors.newFixedThreadPool(2),
+        context,
+        DefaultDownloadIndex(caches.database, indexName),
+        DefaultDownloaderFactory(
+            CacheDataSource.Factory().setCache(caches.downloadCache).setUpstreamDataSourceFactory(caches.httpFactory),
+            Executors.newFixedThreadPool(2),
+        ),
     ).apply {
         // One at a time, so files are fetched in the order queued: from where the listener is, onwards.
         maxParallelDownloads = 1
@@ -93,14 +108,14 @@ class DownloadTracker(
                 .setCustomCacheKey(a.cacheKey)
                 .setData(DownloadMeta(title, part.length ?: a.sizeBytes).encode())
             if (part.length != null) builder.setByteRange(part.offset, part.length)
-            DownloadService.sendAddDownload(context, AppDownloadService::class.java, builder.build(), false)
+            DownloadService.sendAddDownload(context, service, builder.build(), false)
         }
     }
 
     fun remove(bookId: Int) {
         _books.value[bookId] ?: return
         val ids = allDownloads().filter { bookIdOf(it.request.id) == bookId }.map { it.request.id }
-        for (id in ids) DownloadService.sendRemoveDownload(context, AppDownloadService::class.java, id, false)
+        for (id in ids) DownloadService.sendRemoveDownload(context, service, id, false)
     }
 
     fun refresh() {
@@ -143,12 +158,23 @@ class DownloadTracker(
     }
 }
 
-class AppDownloadService : DownloadService(
-    NOTIFICATION_ID, DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL, CHANNEL_ID, R.string.channel_downloads, R.string.channel_downloads_description,
+/**
+ * Runs one provider's downloads in the background. Media3 keeps a single DownloadManager per
+ * service class, so each provider has its own subclass (and manifest entry); see
+ * [com.ohrbit.app.ProviderRegistry.downloadService].
+ */
+abstract class ProviderDownloadService(
+    private val provider: Provider,
+    notificationId: Int,
+    private val jobId: Int,
+) : DownloadService(
+    notificationId, DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL, CHANNEL_ID, R.string.channel_downloads, R.string.channel_downloads_description,
 ) {
-    override fun getDownloadManager(): DownloadManager = (application as OhrbitApp).container.downloads.manager
+    private val tracker get() = (application as OhrbitApp).container.spaceFor(provider).downloads
 
-    override fun getScheduler(): Scheduler = PlatformScheduler(this, JOB_ID)
+    override fun getDownloadManager(): DownloadManager = tracker.manager
+
+    override fun getScheduler(): Scheduler = PlatformScheduler(this, jobId)
 
     private val eta = EtaEstimator()
 
@@ -157,7 +183,7 @@ class AppDownloadService : DownloadService(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
         )
         // Whole-book totals (including parts already finished, which aren't in [downloads]).
-        val tracker = (application as OhrbitApp).container.downloads
+        val tracker = tracker
         tracker.refresh()
         val activeIds = downloads.mapNotNull { DownloadTracker.bookIdOf(it.request.id) }.toSet()
         val books = tracker.books.value.values.filter { it.bookId in activeIds }
@@ -195,11 +221,14 @@ class AppDownloadService : DownloadService(
     }
 
     private companion object {
-        const val NOTIFICATION_ID = 2
-        const val JOB_ID = 7
         const val CHANNEL_ID = "downloads"
     }
 }
+
+/** BookOrbit's downloads (the name predates providers; the manifest and pending jobs refer to it). */
+class AppDownloadService : ProviderDownloadService(Provider.BookOrbit, notificationId = 2, jobId = 7)
+
+class AbsDownloadService : ProviderDownloadService(Provider.Audiobookshelf, notificationId = 3, jobId = 8)
 
 /** What we store with each download request: the book title (for the notification) and the part's size. */
 internal data class DownloadMeta(val title: String, val bytes: Long?) {

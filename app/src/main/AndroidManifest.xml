@@ -67,6 +67,17 @@
             </intent-filter>
         </service>
 
+        <!-- One download service per provider (Media3 keeps one DownloadManager per service class). -->
+        <service
+            android:name=".media.AbsDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync">
+            <intent-filter>
+                <action android:name="androidx.media3.exoplayer.downloadService.action.RESTART" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
         <service
             android:name="androidx.media3.exoplayer.scheduler.PlatformScheduler$PlatformSchedulerService"
             android:exported="true"

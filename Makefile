@@ -5,15 +5,23 @@
 #   make scan           rescan the library after adding books
 #   make server-down    stop the server (data is kept); run it as soon as testing is done
 #   make server-reset   stop and delete all server data (books are kept)
-#   make test-server    run the server tests on an emulator (starts one if needed; needs server-up)
+#   make abs-up         start a local Audiobookshelf (port 13378), create the admin and library
+#   make abs-scan       rescan the Audiobookshelf library
+#   make abs-down       stop Audiobookshelf (data is kept); server-down stops it too
+#   make abs-reset      stop and delete all Audiobookshelf data (books are kept)
+#   make abs-logs       follow the Audiobookshelf log
+#   make test-server   run the server tests on an emulator (starts one if needed; needs server-up)
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
+# Audiobookshelf works the same way (emulator address 10.0.2.2:13378).
 # Then sign in from Ohrbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
 
 TS          := testserver
 PORT        ?= 3000
 ADMIN_USER  ?= admin
 ADMIN_PASS  ?= Orbit-Test-2026
+ABS_PORT    ?= 13378
+ABS_COMPOSE := ABS_UID=$$(id -u) ABS_GID=$$(id -g) ABS_PORT=$(ABS_PORT) docker compose -f $(TS)/abs/docker-compose.yml
 SETUP_TOKEN := orbit-local-setup-token-0123456789abcdef
 COMPOSE     := docker compose --project-directory $(TS) -f $(TS)/docker-compose.yml
 LAN_IP      := $(shell ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($$i=="src") print $$(i+1)}')
@@ -26,7 +34,7 @@ EMULATOR    := $(SDK)/emulator/emulator
 ADB         := $(SDK)/platform-tools/adb
 SERVER_TESTS ?= com.ohrbit.app.ResetProgressServerTest
 
-.PHONY: help books server-up server-down server-reset server-logs scan test-server
+.PHONY: help books server-up server-down server-reset server-logs scan test-server abs-up abs-down abs-reset abs-logs abs-scan
 help:
 	@sed -n 's/^#   //p' Makefile
 
@@ -54,7 +62,7 @@ server-up: books $(TS)/.env
 scan: books
 	@$(TS)/bootstrap.sh http://localhost:$(PORT) $(SETUP_TOKEN) $(ADMIN_USER) $(ADMIN_PASS)
 
-server-down:
+server-down: abs-down
 	$(COMPOSE) down
 
 server-logs:
@@ -65,6 +73,30 @@ server-reset:
 	@# Postgres files are owned by the container's user, so delete them from inside a container.
 	docker run --rm --entrypoint sh -v "$(CURDIR)/$(TS)/data:/d" pgvector/pgvector:pg18 -c 'rm -rf /d/app /d/postgres'
 	rm -f $(TS)/.env
+
+abs-up: books
+	@mkdir -p $(TS)/abs/data/config $(TS)/abs/data/metadata
+	$(ABS_COMPOSE) up -d
+	@$(TS)/abs/bootstrap.sh http://localhost:$(ABS_PORT) $(ADMIN_USER) $(ADMIN_PASS)
+	@echo
+	@echo "Audiobookshelf is running. Sign in as $(ADMIN_USER) / $(ADMIN_PASS) at:"
+	@echo "  emulator:  10.0.2.2:$(ABS_PORT)"
+	@echo "  phone:     $(LAN_IP):$(ABS_PORT)   (same Wi-Fi; allow port $(ABS_PORT) in your firewall)"
+	@echo "  browser:   http://localhost:$(ABS_PORT)"
+
+abs-scan: books
+	@$(TS)/abs/bootstrap.sh http://localhost:$(ABS_PORT) $(ADMIN_USER) $(ADMIN_PASS)
+
+abs-down:
+	$(ABS_COMPOSE) down
+
+abs-logs:
+	$(ABS_COMPOSE) logs -f --tail=100 abs
+
+abs-reset:
+	$(ABS_COMPOSE) down -v
+	@# The server runs as the host user, so the data is deletable directly.
+	rm -r -f $(TS)/abs/data
 
 test-server:
 	@curl -sf -m 3 http://localhost:$(PORT)/api/v1/auth/setup-status >/dev/null || { echo "Test server isn't running: make server-up" >&2; exit 1; }

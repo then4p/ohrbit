@@ -72,12 +72,14 @@ object ProgressMerge {
  */
 class ProgressRepository(
     private val context: Context,
-    private val api: BookOrbitApi,
+    /** This provider's progress directory. */
+    dir: File,
+    private val api: BackendApi,
     private val library: LibraryRepository,
     scope: CoroutineScope,
 ) {
     private val store = JsonFileStore(
-        File(context.filesDir, "progress/positions.json"),
+        File(dir, "positions.json"),
         MapSerializer(Int.serializer(), LocalPosition.serializer()),
     ) { emptyMap() }
 
@@ -247,8 +249,13 @@ class ProgressRepository(
 
 class ProgressSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val app = applicationContext as OhrbitApp
-        if (app.container.sessions.current == null) return Result.success()
-        return if (app.container.progress.pushAll()) Result.success() else Result.retry()
+        val c = (applicationContext as OhrbitApp).container
+        // Every signed-in provider, not just the shown one: positions saved before a switch still get pushed.
+        var ok = true
+        for (p in Provider.entries) {
+            if (c.sessions.sessionFor(p) == null) continue
+            if (!c.spaceFor(p).progress.pushAll()) ok = false
+        }
+        return if (ok) Result.success() else Result.retry()
     }
 }

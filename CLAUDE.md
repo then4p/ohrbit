@@ -26,3 +26,7 @@ You (the main thread, Opus) are the planner and the final reviewer. You may dele
 - When unsure which tier fits, choose the higher one.
 - Give every subagent a self-contained brief: goal, relevant file paths, constraints, and what to report back.
 - Check subagent output before relying on it. If a sonnet or haiku result is wrong or weak, redo it on Opus rather than retrying on the same tier.
+
+## UI copy
+- No explanatory subtext under choices whose meaning users already know. For example, the server picker shows each service's logo and name only, with no line describing what Audiobookshelf or BookOrbit are. People know why they use their own server.
+- Add a supporting line only when it tells the user something they couldn't guess from the label, such as a consequence or a format hint.

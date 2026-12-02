@@ -17,7 +17,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
-import com.ohrbit.app.data.BookOrbitApi
+import com.ohrbit.app.ProviderSpace
+import com.ohrbit.app.data.Session
 import com.ohrbit.app.data.BookTimeline
 import com.ohrbit.app.data.LibraryRepository
 import com.ohrbit.app.data.ManifestChapter
@@ -79,18 +80,24 @@ data class NowPlaying(
 class PlaybackCoordinator(
     private val context: Context,
     private val sessions: SessionStore,
-    private val api: BookOrbitApi,
-    private val library: LibraryRepository,
-    private val progress: ProgressRepository,
-    private val caches: MediaCaches,
-    private val readAhead: ReadAheadCacher,
+    /** The shown provider's data. Only one provider plays at a time: switching calls [reset] first. */
+    private val space: () -> ProviderSpace,
     private val settings: SettingsStore,
     private val connectivity: Connectivity,
     private val scope: CoroutineScope,
 ) {
     private class Loaded(val bookId: Int, val timeline: BookTimeline)
 
-    private val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+    private val api get() = space().api
+    private val library get() = space().library
+    private val progress get() = space().progress
+    private val caches get() = space().caches
+    private val readAhead get() = space().readAhead
+    /** The provider's own sign-in (a background provider's session never streams here). */
+    private val signedIn: Session? get() = sessions.sessionFor(space().provider)
+
+    /** The last book is per provider: each remembers what it was playing. */
+    private val prefs get() = space().playbackPrefs
     private var exo: ExoPlayer? = null
     private var controller: ListenableFuture<MediaController>? = null
     private var loaded: Loaded? = null
@@ -258,6 +265,7 @@ class PlaybackCoordinator(
         val p = exo ?: return
         val idx = p.currentMediaItemIndex
         val pos = p.currentPosition
+        val progress = progress // this provider's, even if the shown one changes meanwhile
         scope.launch {
             progress.record(l.bookId, l.timeline, idx, pos)
             progress.pushOrSchedule(l.bookId)
@@ -278,14 +286,33 @@ class PlaybackCoordinator(
         if (prefs.getInt(KEY_LAST_BOOK, -1) == bookId) prefs.edit { remove(KEY_LAST_BOOK) }
     }
 
-    /** Called on sign-out. */
+    /** Called on sign-out: stops and forgets the provider's last book. */
     fun reset() {
+        stop()
+        prefs.edit { remove(KEY_LAST_BOOK) }
+    }
+
+    /**
+     * Called before the shown provider changes: saves the position and stops, but keeps the
+     * provider's last book so it can be resumed after switching back.
+     */
+    suspend fun stopForSwitch() {
+        val l = loaded
+        val p = exo
+        if (l != null && p != null) {
+            val progress = progress
+            progress.record(l.bookId, l.timeline, p.currentMediaItemIndex, p.currentPosition)
+            scope.launch { progress.pushOrSchedule(l.bookId) }
+        }
+        stop()
+    }
+
+    private fun stop() {
         exo?.stop()
         exo?.clearMediaItems()
         readAhead.stop()
         loaded = null
         _state.value = null
-        prefs.edit { remove(KEY_LAST_BOOK) }
     }
 
     // --- Loading ----------------------------------------------------------------------------------
@@ -322,7 +349,7 @@ class PlaybackCoordinator(
         // A finished book starts over.
         if (timeline.toGlobal(idx, pos) >= timeline.totalMs - 5_000) { idx = 0; pos = 0 }
 
-        val baseUrl = sessions.current?.baseUrl
+        val baseUrl = signedIn?.baseUrl
         if (baseUrl == null) {
             _state.value = _state.value?.copy(isLoading = false, error = "Sign in to play this book.")
             return
@@ -372,7 +399,7 @@ class PlaybackCoordinator(
     /** Show the last book (paused) in the mini player after the app restarts. */
     private suspend fun restoreLastBook() {
         val bookId = prefs.getInt(KEY_LAST_BOOK, -1).takeIf { it > 0 } ?: return
-        if (sessions.current == null) return
+        if (signedIn == null) return
         val manifest = library.cachedManifest(bookId) ?: return
         val timeline = BookTimeline(manifest)
         val local = progress.local(bookId)
@@ -383,7 +410,7 @@ class PlaybackCoordinator(
     /** Items for the system "resume" button, built from what's on disk so it works offline. */
     suspend fun resumptionItems(): MediaSession.MediaItemsWithStartPosition? {
         val bookId = prefs.getInt(KEY_LAST_BOOK, -1).takeIf { it > 0 } ?: return null
-        val baseUrl = sessions.current?.baseUrl ?: return null
+        val baseUrl = signedIn?.baseUrl ?: return null
         val manifest = library.cachedManifest(bookId) ?: return null
         val timeline = BookTimeline(manifest)
         val local = progress.local(bookId)
@@ -503,7 +530,7 @@ class PlaybackCoordinator(
     private fun restartReadAhead() {
         val l = loaded ?: return
         val p = exo ?: return
-        val baseUrl = sessions.current?.baseUrl ?: return
+        val baseUrl = signedIn?.baseUrl ?: return
         lastReadAhead = SystemClock.elapsedRealtime()
         readAhead.start(l.timeline, p.currentMediaItemIndex, p.currentPosition.coerceAtLeast(0)) { i ->
             api.assetUrl(baseUrl, l.bookId, l.timeline.assets[i].assetId).toUri()

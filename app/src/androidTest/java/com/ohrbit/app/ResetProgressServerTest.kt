@@ -5,7 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ohrbit.app.data.BookCard
 import com.ohrbit.app.data.PutPlaybackState
-import com.ohrbit.app.data.Session
+import com.ohrbit.app.data.Provider
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,15 +47,15 @@ class ResetProgressServerTest {
     fun signIn() = runBlocking {
         assumeTrue("Server tests only run on an emulator", isEmulator())
         assumeTrue("No BookOrbit test server at $server (run `make server-up`)", reachable())
-        val auth = c.api.login(server, user, password)
-        c.sessions.save(Session(server, user, auth.user?.name.orEmpty(), auth.accessToken, auth.refreshToken!!))
+        c.switchProvider(Provider.BookOrbit)
+        c.signIn(Provider.BookOrbit, server, user, password)
         // Start from a clean book whatever an earlier run left behind.
         c.api.resetReadingState(book().id)
     }
 
     @After
     fun signOut() {
-        if (isEmulator()) c.sessions.clear()
+        if (isEmulator()) c.sessions.clear(Provider.BookOrbit)
     }
 
     @Test

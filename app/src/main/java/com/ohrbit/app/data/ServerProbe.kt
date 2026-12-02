@@ -19,9 +19,16 @@ sealed interface ProbeResult {
         val options: LoginOptions,
         /** Plain http to something that is not a LAN/loopback address. */
         val insecure: Boolean,
+        val provider: Provider = Provider.DEFAULT,
+        val version: String? = null,
     ) : ProbeResult
 
-    data class Problem(val title: String, val detail: String) : ProbeResult
+    data class Problem(
+        val title: String,
+        val detail: String,
+        /** The address is a server of this other provider: the UI can offer to switch to it. */
+        val otherProvider: Provider? = null,
+    ) : ProbeResult
 }
 
 object ServerAddress {
@@ -68,56 +75,76 @@ object ServerAddress {
     }
 }
 
-class ServerProbe(private val api: BookOrbitApi) {
+/** Checks an address before signing in. [apiFor] gives each provider's API (see [com.ohrbit.app.AppContainer.apiFor]). */
+class ServerProbe(private val apiFor: (Provider) -> BackendApi) {
 
-    suspend fun probe(input: String): ProbeResult {
+    suspend fun probe(input: String, provider: Provider = Provider.DEFAULT): ProbeResult {
         val candidates = ServerAddress.candidates(input)
         if (candidates.isEmpty()) {
-            return ProbeResult.Problem("That doesn't look like an address", "Enter something like books.example.com or 192.168.1.20:3000.")
+            return ProbeResult.Problem(
+                "That doesn't look like an address",
+                "Enter something like books.example.com or 192.168.1.20:${provider.defaultPort}.",
+            )
         }
         // Try every candidate at once (https and http), then take the most preferred that worked.
-        // If none did, explain the first (https) failure: it is the address the user most likely meant.
-        val results = coroutineScope { candidates.map { base -> async { probeOne(base) } }.awaitAll() }
-        return results.firstOrNull { it is ProbeResult.Found } ?: results.first()
+        // If none did, explain the first (https) failure, unless another candidate reached a different server.
+        val results = coroutineScope { candidates.map { base -> async { probeOne(base, provider) } }.awaitAll() }
+        results.firstOrNull { it is ProbeResult.Found }?.let { return it }
+        val problems = results.filterIsInstance<ProbeResult.Problem>()
+        // A candidate that reached some other server says more than an https handshake failure.
+        val first = problems.firstOrNull { it.notThisProvider } ?: return problems.first()
+        // Something answered but not this provider: say so if it is one of the others.
+        val other = coroutineScope {
+            Provider.entries.filter { it != provider }.map { p ->
+                async { p.takeIf { candidates.any { base -> runCatching { apiFor(p).serverInfo(base) }.isSuccess } } }
+            }.awaitAll().firstOrNull { it != null }
+        } ?: return first
+        return ProbeResult.Problem(
+            "This is ${other.label}",
+            "The server at this address is ${other.label}, not ${provider.label}. Switch to ${other.label} to sign in to it.",
+            otherProvider = other,
+        )
     }
 
-    private suspend fun probeOne(base: String): ProbeResult = try {
-        val options = api.loginOptions(base)
-        val setup = runCatching { api.setupStatus(base) }.getOrNull()
-        if (setup?.needsSetup == true) {
+    private val ProbeResult.Problem.notThisProvider get() = title.startsWith("That isn't a")
+
+    private suspend fun probeOne(base: String, provider: Provider): ProbeResult = try {
+        val info = apiFor(provider).serverInfo(base)
+        if (info.needsSetup) {
             ProbeResult.Problem(
                 "This server isn't set up yet",
                 "Open $base in a browser to create the first account, then come back here.",
             )
         } else {
             val url = base.toHttpUrlOrNull()!!
-            ProbeResult.Found(base, options, insecure = !url.isHttps && !ServerAddress.isPrivateHost(url.host))
+            ProbeResult.Found(base, info.options, insecure = !url.isHttps && !ServerAddress.isPrivateHost(url.host), provider = provider, version = info.version)
         }
     } catch (e: Exception) {
         android.util.Log.w("ServerProbe", "Probe of $base failed", e)
-        explain(base, e)
+        explain(base, e, provider.label)
     }
 
-    private fun explain(base: String, e: Exception): ProbeResult.Problem = when (e) {
+    private fun explain(base: String, e: Exception, name: String): ProbeResult.Problem = when (e) {
         is UnknownHostException -> ProbeResult.Problem(
             "Couldn't find that server",
             "Check the spelling of the address. If it's only reachable at home or over a VPN, make sure this phone is connected to it.",
         )
         is SocketTimeoutException, is ConnectException, is java.io.InterruptedIOException -> ProbeResult.Problem(
             "The server didn't respond",
-            "Check the address and port, and that BookOrbit is running and reachable from this phone.",
+            "Check the address and port, and that $name is running and reachable from this phone.",
         )
         is SSLException -> ProbeResult.Problem(
             "Secure connection failed",
             "The server's certificate isn't trusted. If you use your own certificate authority, install it in Android settings under Security › Encryption & credentials.",
         )
-        is ApiException -> if (e.code == 404) ProbeResult.Problem(
-            "That isn't a BookOrbit server",
-            "Something answered at $base, but not BookOrbit. If BookOrbit runs under a sub-path, include it (for example example.com/bookorbit).",
+        // The probe endpoints are public: 401/403 there means some other app guards that path.
+        is ApiException -> if (e.code == 404 || e.code == 401 || e.code == 403) ProbeResult.Problem(
+            "That isn't a $name server",
+            "Something answered at $base, but not $name. If $name runs under a sub-path, include it (for example example.com/${name.lowercase()}).",
         ) else ProbeResult.Problem("The server returned an error", "${e.message} (HTTP ${e.code})")
         is SerializationException, is IllegalArgumentException -> ProbeResult.Problem(
-            "That isn't a BookOrbit server",
-            "Something answered at $base, but it didn't respond like BookOrbit.",
+            "That isn't a $name server",
+            "Something answered at $base, but it didn't respond like $name.",
         )
         is IOException -> ProbeResult.Problem("Couldn't connect", e.message ?: "Network error")
         else -> ProbeResult.Problem("Couldn't connect", e.message ?: e.javaClass.simpleName)

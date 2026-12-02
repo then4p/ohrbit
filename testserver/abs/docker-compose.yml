@@ -1,0 +1,20 @@
+# A throwaway Audiobookshelf server for testing Ohrbit. Use it through the Makefile (`make abs-up`).
+name: ohrbit-abs
+
+services:
+  abs:
+    container_name: ohrbit-abs
+    image: ghcr.io/advplyr/audiobookshelf:latest
+    # Never restart on its own: the server runs only between `make abs-up` and `make server-down`.
+    restart: "no"
+    init: true
+    # Run as the host user so the data files aren't root-owned.
+    user: "${ABS_UID:-1000}:${ABS_GID:-1000}"
+    ports:
+      - "${ABS_PORT:-13378}:80"
+    environment:
+      TZ: UTC
+    volumes:
+      - ../books:/audiobooks:ro
+      - ./data/config:/config
+      - ./data/metadata:/metadata
