@@ -230,7 +230,10 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
     override fun coverUrl(bookId: Int, version: String, thumbnail: Boolean): String? {
         val s = session ?: return null
         val kind = if (thumbnail) "thumbnail" else "cover"
-        return "${s.baseUrl}$API_PREFIX/books/$bookId/$kind?t=${java.net.URLEncoder.encode(version, "UTF-8")}"
+        // A book merged from an ebook and an audiobook can have a cover for each. Ask for the
+        // audiobook's; the server falls back to the ebook cover when there is none. The version
+        // stamps both covers, so the cached image refreshes when either one changes.
+        return "${s.baseUrl}$API_PREFIX/books/$bookId/$kind?medium=audio&t=${java.net.URLEncoder.encode(version, "UTF-8")}"
     }
 
     private suspend fun <T> get(path: String, serializer: kotlinx.serialization.KSerializer<T>): T =
