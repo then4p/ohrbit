@@ -36,4 +36,4 @@ PREV=-1
 for _ in $(seq 30); do sleep 3; N=$(count); [ "$N" = "$PREV" ] && [ "$N" != 0 ] && break; PREV=$N; done
 curl -s -X POST "$B/books/query" -H "$AUTH" -H 'content-type: application/json' \
   -d '{"sort":[{"field":"title","dir":"asc"}],"pagination":{"page":0,"size":50}}' |
-  json '"\n".join("  - " + b["title"] for b in d["items"])' | sed '1i Books on the server:'
+  json '"\n".join("  - " + b["title"] for b in d["items"])' | { echo 'Books on the server:'; cat; }

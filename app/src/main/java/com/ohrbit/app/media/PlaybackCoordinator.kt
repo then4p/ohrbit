@@ -493,6 +493,13 @@ class PlaybackCoordinator(
         return true
     }
 
+    /** The player can't read what it needs and is retrying: show it instead of buffering with no explanation. */
+    fun onStreamLoadFailing() {
+        val current = _state.value ?: return
+        if (current.bookId != loaded?.bookId || current.waitingForNetwork) return
+        _state.value = current.copy(waitingForNetwork = true)
+    }
+
     private fun onNetworkBack() {
         if (_state.value?.waitingForNetwork == true) retryAfterNetworkError()
         if (exo?.isPlaying == true) { lastReadAhead = 0; maybeTopUp() }
@@ -603,7 +610,10 @@ class PlaybackCoordinator(
             sleepTimer = prev?.sleepTimer,
             cachedAheadMs = cachedAheadMs,
             fullyOffline = fullyOffline,
-            waitingForNetwork = (prev?.waitingForNetwork == true || p.playbackState == Player.STATE_BUFFERING && p.playWhenReady) && !connectivity.state.value.online,
+            // Stays set until the player is ready again (see onPlaybackStateChanged), also when the
+            // phone is online but the server isn't reachable.
+            waitingForNetwork = prev?.waitingForNetwork == true && prev.bookId == l.bookId ||
+                p.playbackState == Player.STATE_BUFFERING && p.playWhenReady && !connectivity.state.value.online,
             error = prev?.error?.takeIf { prev.bookId == l.bookId },
             isLoading = prev?.isLoading == true && prev.bookId == l.bookId,
         )

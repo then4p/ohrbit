@@ -30,6 +30,8 @@ object ReadAheadPlanner {
     const val UNLIMITED = Long.MAX_VALUE
     private const val MARGIN = 256L * 1024
     private const val HEAD_BYTES = 1L * 1024 * 1024
+    /** Covers the tags and format headers of files whose real header size couldn't be read. */
+    const val DEFAULT_HEAD_BYTES = 1L * 1024 * 1024
 
     /**
      * Byte ranges to cache so that [windowMs] of audio after the playhead survives a dropped
@@ -40,10 +42,16 @@ object ReadAheadPlanner {
      * "moov" box), which for a long book is many megabytes, at either the start or the end of the
      * file. When [indexes] knows where it is, exactly that range is cached first; otherwise a
      * generous guess at both ends is. Either way the book also reopens offline after a restart.
+     *
+     * Every other format needs the start of the file before it can seek (an MP3's tags and Xing
+     * header, a FLAC's metadata), so [headBytes] says how much of it to keep when playback
+     * begins partway into a file, as it does when resuming. Without it the player would wait
+     * forever for bytes the window never covered.
      */
     fun plan(
         timeline: BookTimeline, assetIndex: Int, positionMs: Long, windowMs: Long, byteBudget: Long,
         indexes: Map<Int, LongRange> = emptyMap(),
+        headBytes: Map<Int, Long> = emptyMap(),
     ): List<CacheRange> {
         val ranges = mutableListOf<CacheRange>()
         var remainingMs = windowMs
@@ -71,6 +79,10 @@ object ReadAheadPlanner {
             }
 
             val start = (byteAt(fromMs) - MARGIN).coerceIn(0, size)
+            if (!isMp4(asset.format) && start > 0) {
+                val head = (headBytes[i] ?: DEFAULT_HEAD_BYTES).coerceAtMost(size)
+                if (head > 0) ranges += CacheRange(i, 0, head)
+            }
             val msLeftInAsset = (duration - fromMs).coerceAtLeast(0)
             val endMs = if (remainingMs == UNLIMITED || remainingMs >= msLeftInAsset) duration else fromMs + remainingMs
             var end = if (endMs >= duration || bytesPerMs == 0.0) size else (byteAt(endMs) + MARGIN).coerceAtMost(size)
@@ -142,7 +154,8 @@ class ReadAheadCacher(
                     if (!ReadAheadPlanner.isMp4(asset.format) || caches.isDownloaded(asset)) return@mapNotNull null
                     Mp4Index.locate(caches, uriFor(i), asset.cacheKey, asset.sizeBytes)?.let { i to it }
                 }.toMap()
-                val ranges = ReadAheadPlanner.plan(timeline, assetIndex, positionMs, window, budget, indexes)
+                val heads = headSizes(timeline, assetIndex, positionMs, uriFor)
+                val ranges = ReadAheadPlanner.plan(timeline, assetIndex, positionMs, window, budget, indexes, heads)
                 for (range in ranges) {
                     val asset = timeline.assets[range.assetIndex]
                     if (caches.isDownloaded(asset)) continue
@@ -163,6 +176,14 @@ class ReadAheadCacher(
                 _active.value = false
             }
         }
+    }
+
+    /** Header sizes of the file being played when it isn't MP4 and playback starts partway in. */
+    private fun headSizes(timeline: BookTimeline, assetIndex: Int, positionMs: Long, uriFor: (Int) -> Uri): Map<Int, Long> {
+        val asset = timeline.assets.getOrNull(assetIndex) ?: return emptyMap()
+        if (positionMs <= 0 || ReadAheadPlanner.isMp4(asset.format) || caches.isDownloaded(asset)) return emptyMap()
+        val head = AudioHead.locate(caches, uriFor(assetIndex), asset.cacheKey, asset.sizeBytes) ?: return emptyMap()
+        return mapOf(assetIndex to head)
     }
 
     /**
@@ -206,25 +227,11 @@ internal object Mp4Index {
 
     fun locate(caches: MediaCaches, uri: Uri, cacheKey: String, size: Long?): LongRange? {
         known[cacheKey]?.let { return it }
-        val source = caches.streamWriterFactory.createDataSource()
         var offset = 0L
         repeat(64) {
             if (size != null && offset + 8 > size) return null
-            val header = ByteArray(16)
-            val read = try {
-                source.open(DataSpec.Builder().setUri(uri).setKey(cacheKey).setPosition(offset).setLength(16).build())
-                var n = 0
-                while (n < 16) {
-                    val r = source.read(header, n, 16 - n)
-                    if (r < 0) break
-                    n += r
-                }
-                n
-            } catch (e: IOException) {
-                return null
-            } finally {
-                runCatching { source.close() }
-            }
+            val header = RangeReader.read(caches, uri, cacheKey, offset, 16) ?: return null
+            val read = header.size
             if (read < 8) return null
             var boxSize = readUInt32(header, 0)
             val type = String(header, 4, 4, Charsets.ISO_8859_1)
@@ -241,9 +248,89 @@ internal object Mp4Index {
         return null
     }
 
-    private fun readUInt32(b: ByteArray, at: Int): Long =
-        ((b[at].toLong() and 0xFF) shl 24) or ((b[at + 1].toLong() and 0xFF) shl 16) or
-            ((b[at + 2].toLong() and 0xFF) shl 8) or (b[at + 3].toLong() and 0xFF)
-
     private fun readUInt64(b: ByteArray, at: Int): Long = (readUInt32(b, at) shl 32) or readUInt32(b, at + 4)
+}
+
+/** Big-endian unsigned 32-bit integer at [at]. */
+internal fun readUInt32(b: ByteArray, at: Int): Long =
+    ((b[at].toLong() and 0xFF) shl 24) or ((b[at + 1].toLong() and 0xFF) shl 16) or
+        ((b[at + 2].toLong() and 0xFF) shl 8) or (b[at + 3].toLong() and 0xFF)
+
+/** Small ranged reads of a file through the stream cache, so a file that was examined once can be examined again offline. */
+internal object RangeReader {
+    /** Up to [length] bytes at [offset] (fewer at the end of the file), or null if they couldn't be read. */
+    fun read(caches: MediaCaches, uri: Uri, cacheKey: String, offset: Long, length: Int): ByteArray? {
+        val source = caches.streamWriterFactory.createDataSource()
+        return try {
+            source.open(DataSpec.Builder().setUri(uri).setKey(cacheKey).setPosition(offset).setLength(length.toLong()).build())
+            val bytes = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val n = source.read(bytes, read, length - read)
+                if (n < 0) break
+                read += n
+            }
+            bytes.copyOf(read)
+        } catch (e: IOException) {
+            null
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+}
+
+/**
+ * How many bytes at the start of a non-MP4 file the player must read before it can seek: the
+ * ID3 tag (which may hold cover art) plus the first audio frames with their Xing/VBR header, or a
+ * FLAC file's metadata blocks.
+ */
+internal object AudioHead {
+    private const val ID3_HEADER = 10
+    private const val FLAC_MARKER = 4
+    private const val FIRST_FRAMES = 64L * 1024
+    private const val MAX_HEAD = 32L * 1024 * 1024
+    private val known = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Null if the start of the file couldn't be read (no connection), in which case the planner guesses. */
+    fun locate(caches: MediaCaches, uri: Uri, cacheKey: String, size: Long?): Long? {
+        known[cacheKey]?.let { return it }
+        val head = headBytes(size) { offset, length -> RangeReader.read(caches, uri, cacheKey, offset, length) } ?: return null
+        known[cacheKey] = head
+        return head
+    }
+
+    internal fun headBytes(size: Long?, read: (offset: Long, length: Int) -> ByteArray?): Long? {
+        val first = read(0, ID3_HEADER) ?: return null
+        val tagEnd = id3TagEnd(first)
+        val audioStart = if (tagEnd > 0) tagEnd else 0L
+        val metadataEnd = flacMetadataEnd(audioStart, read)
+        val end = metadataEnd ?: (audioStart + FIRST_FRAMES)
+        val limit = minOf(MAX_HEAD, size ?: MAX_HEAD)
+        return end.coerceIn(ReadAheadPlanner.DEFAULT_HEAD_BYTES.coerceAtMost(limit), limit)
+    }
+
+    /** Where an ID3v2 tag at the start ends, or 0 if there isn't one. */
+    private fun id3TagEnd(header: ByteArray): Long {
+        if (header.size < ID3_HEADER || String(header, 0, 3, Charsets.ISO_8859_1) != "ID3") return 0
+        val sizeBytes = header.slice(6..9).map { it.toInt() }
+        if (sizeBytes.any { it and 0x80 != 0 }) return 0 // sizes are 7 bits per byte
+        val size = sizeBytes.fold(0L) { acc, b -> (acc shl 7) or b.toLong() }
+        val footer = if (header[5].toInt() and 0x10 != 0) ID3_HEADER else 0
+        return ID3_HEADER + size + footer
+    }
+
+    /** The end of a FLAC file's metadata blocks if the audio starts with FLAC, otherwise null. */
+    private fun flacMetadataEnd(audioStart: Long, read: (Long, Int) -> ByteArray?): Long? {
+        val marker = read(audioStart, FLAC_MARKER) ?: return null
+        if (marker.size < FLAC_MARKER || String(marker, 0, 4, Charsets.ISO_8859_1) != "fLaC") return null
+        var offset = audioStart + FLAC_MARKER
+        repeat(128) {
+            val block = read(offset, 4)?.takeIf { it.size == 4 } ?: return null
+            val isLast = block[0].toInt() and 0x80 != 0
+            val length = ((block[1].toLong() and 0xFF) shl 16) or ((block[2].toLong() and 0xFF) shl 8) or (block[3].toLong() and 0xFF)
+            offset += 4 + length
+            if (isLast) return offset + FIRST_FRAMES
+        }
+        return null
+    }
 }

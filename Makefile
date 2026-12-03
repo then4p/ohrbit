@@ -10,7 +10,8 @@
 #   make abs-down       stop Audiobookshelf (data is kept); server-down stops it too
 #   make abs-reset      stop and delete all Audiobookshelf data (books are kept)
 #   make abs-logs       follow the Audiobookshelf log
-#   make test-server   run the server tests on an emulator (starts one if needed; needs server-up)
+#   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
+#                      all of them: SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.OfflineResumeServerTest
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
 # Audiobookshelf works the same way (emulator address 10.0.2.2:13378).
@@ -24,12 +25,14 @@ ABS_PORT    ?= 13378
 ABS_COMPOSE := ABS_UID=$$(id -u) ABS_GID=$$(id -g) ABS_PORT=$(ABS_PORT) docker compose -f $(TS)/abs/docker-compose.yml
 SETUP_TOKEN := orbit-local-setup-token-0123456789abcdef
 COMPOSE     := docker compose --project-directory $(TS) -f $(TS)/docker-compose.yml
-LAN_IP      := $(shell ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($$i=="src") print $$(i+1)}')
+LAN_IP      := $(or $(shell ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($$i=="src") print $$(i+1)}'),$(shell ipconfig getifaddr en0 2>/dev/null))
 
 # Server tests sign the app in to the test server, and Gradle uninstalls the app afterwards, so
 # they run on an emulator only, never on a connected phone.
 AVD         ?= $(shell $(EMULATOR) -list-avds 2>/dev/null | head -1)
-SDK         ?= $(HOME)/Android/Sdk
+SDK         ?= $(firstword $(wildcard $(HOME)/Library/Android/sdk $(HOME)/Android/Sdk))
+# The build needs JDK 25 (gradle/gradle-daemon-jvm.properties); Homebrew's openjdk@25 is used when JAVA_HOME isn't set.
+JAVA_HOME   ?= $(firstword $(wildcard /opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home))
 EMULATOR    := $(SDK)/emulator/emulator
 ADB         := $(SDK)/platform-tools/adb
 SERVER_TESTS ?= com.ohrbit.app.ResetProgressServerTest
@@ -50,7 +53,7 @@ $(TS)/.env:
 	  "SETUP_BOOTSTRAP_TOKEN=$(SETUP_TOKEN)" "APP_URL=http://localhost:$(PORT)" > $@
 
 server-up: books $(TS)/.env
-	@mkdir -p $(TS)/data/app $(TS)/data/postgres
+	@mkdir -p $(TS)/data/app
 	$(COMPOSE) up -d
 	@$(TS)/bootstrap.sh http://localhost:$(PORT) $(SETUP_TOKEN) $(ADMIN_USER) $(ADMIN_PASS)
 	@echo
@@ -70,7 +73,7 @@ server-logs:
 
 server-reset:
 	$(COMPOSE) down -v
-	@# Postgres files are owned by the container's user, so delete them from inside a container.
+	@# The app's files are owned by the container's user, so delete them from inside a container.
 	docker run --rm --entrypoint sh -v "$(CURDIR)/$(TS)/data:/d" pgvector/pgvector:pg18 -c 'rm -rf /d/app /d/postgres'
 	rm -f $(TS)/.env
 
@@ -111,7 +114,7 @@ test-server:
 	echo "Waiting for $$SERIAL to boot"; \
 	until [ "$$($(ADB) -s $$SERIAL shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done; \
 	$(ADB) -s $$SERIAL reverse tcp:$(PORT) tcp:$(PORT) >/dev/null; \
-	ANDROID_SERIAL=$$SERIAL ./gradlew :app:connectedDebugAndroidTest \
+	ANDROID_SERIAL=$$SERIAL ANDROID_HOME="$(SDK)" $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") ./gradlew :app:connectedDebugAndroidTest \
 	  -Pandroid.testInstrumentationRunnerArguments.class=$(SERVER_TESTS) \
 	  -Pandroid.testInstrumentationRunnerArguments.ohrbitServer=http://localhost:$(PORT) \
 	  -Pandroid.testInstrumentationRunnerArguments.ohrbitUser=$(ADMIN_USER) \

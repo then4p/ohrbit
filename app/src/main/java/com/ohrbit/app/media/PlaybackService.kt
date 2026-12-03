@@ -44,7 +44,7 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(
                 // Reads through the shown provider's caches (looked up per file, so a provider switch applies).
                 DefaultMediaSourceFactory(DataSource.Factory { container.caches.playerDataSourceFactory.createDataSource() })
-                    .setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
+                    .setLoadErrorHandlingPolicy(PatientLoadErrorPolicy { container.playback.onStreamLoadFailing() })
             )
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
@@ -185,12 +185,14 @@ private class BookPlayer(player: ExoPlayer, private val coordinator: PlaybackCoo
  * player plays whatever is cached and then waits, resuming by itself when the network returns.
  * Errors that won't fix themselves (missing file, auth) still fail fast.
  */
-private class PatientLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
+private class PatientLoadErrorPolicy(private val onRetrying: () -> Unit) : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val e = loadErrorInfo.exception
         if (e is HttpDataSource.InvalidResponseCodeException && e.responseCode in 400..499) return C.TIME_UNSET
         if (e is FileNotFoundException) return C.TIME_UNSET
         if (e is androidx.media3.common.ParserException) return C.TIME_UNSET
+        // Retried silently, so tell the UI: otherwise an unreachable server looks like a dead play button.
+        onRetrying()
         return minOf(1_000L * loadErrorInfo.errorCount, 5_000L)
     }
 

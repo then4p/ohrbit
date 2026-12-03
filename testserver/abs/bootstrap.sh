@@ -36,4 +36,4 @@ PREV=-1
 for _ in $(seq 30); do sleep 3; N=$(count); [ "$N" = "$PREV" ] && [ "$N" != 0 ] && break; PREV=$N; done
 curl -s "$B/api/libraries/$LIB/items?limit=50&sort=media.metadata.title" -H "$AUTH" |
   json '"\n".join("  - %s (%ds)" % (b["media"]["metadata"]["title"], b["media"].get("duration", 0)) for b in d["results"])' |
-  sed '1i Books on the server:'
+  { echo 'Books on the server:'; cat; }

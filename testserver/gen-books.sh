@@ -48,6 +48,15 @@ if [ ! -f "$F" ]; then
     -i "$TMP/m3.txt" -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a aac -b:a 24k -movflags +faststart -f mp4 "$F"
 fi
 
+# 4. Single Ogg Opus file, 20 min: a container that has to be read from its start (and end) before it can seek.
+D="$OUT/Alan Turing/The Opus Archive"; F="$D/The Opus Archive.opus"
+if [ ! -f "$F" ]; then
+  mkdir -p "$D"; echo "Generating: The Opus Archive (Ogg Opus)"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:duration=1200:sample_rate=48000" -af volume=0.3 -ac 1 \
+    -metadata title="The Opus Archive" -metadata artist="Alan Turing" -metadata album="The Opus Archive" -metadata genre=Audiobook \
+    -c:a libopus -b:a 32k "$F"
+fi
+
 # Cover art (cover.jpg next to the audio), in distinct colours to exercise the cover-themed player.
 cover() {  # cover <book dir> <c0> <c1>
   [ -f "$1/cover.jpg" ] && return

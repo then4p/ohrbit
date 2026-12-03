@@ -24,9 +24,9 @@ android {
         release {
             // Shrink and optimise everything, not just AndroidX/Kotlin: Guava (via Media3), OkHttp,
             // Coil and the app itself were otherwise shipped whole.
-            optimization {
-                enable = true
-            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // Optimised like release, but signed with the debug key so it installs over a debug
         // build. Use it to judge smoothness: debug builds of Compose are much slower.
