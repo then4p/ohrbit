@@ -10,6 +10,8 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -86,6 +88,32 @@ class MediaCaches(
             pos += step
         }
         return pos - position
+    }
+
+    /**
+     * Records the length of each file whose format needs it to seek. Read-ahead stores byte
+     * ranges, never a whole file, so the cache wouldn't otherwise know where a file ends. Offline,
+     * the player then treats an Ogg file (or a FLAC file without a seek table) as unseekable and
+     * reads it from the start, through bytes that were never cached, and stalls.
+     *
+     * Once the length is known, the Ogg reader also reads the file's last page (to learn the
+     * duration) before playing, so an Ogg file only gets its length once that tail is on disk.
+     * Recording it any earlier would break offline playback that works from the start of the file.
+     */
+    fun rememberLengths(assets: List<ManifestAsset>) {
+        for (asset in assets) {
+            val size = asset.sizeBytes?.takeIf { it > 0 } ?: continue
+            if (!ReadAheadPlanner.needsLength(asset.format)) continue
+            val key = asset.cacheKey
+            if (ContentMetadata.getContentLength(streamCache.getContentMetadata(key)) == size) continue
+            if (ReadAheadPlanner.isOgg(asset.format)) {
+                val tail = ReadAheadPlanner.oggTail(size)
+                if (!streamCache.isCached(key, size - tail, tail)) continue
+            }
+            runCatching {
+                streamCache.applyContentMetadataMutations(key, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, size) })
+            }
+        }
     }
 
     fun clearStreamCache() {

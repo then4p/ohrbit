@@ -9,7 +9,6 @@ import com.ohrbit.app.data.Provider
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,14 +47,12 @@ class ResetProgressServerTest {
         assumeTrue("Server tests only run on an emulator", isEmulator())
         assumeTrue("No BookOrbit test server at $server (run `make server-up`)", reachable())
         c.switchProvider(Provider.BookOrbit)
-        c.signIn(Provider.BookOrbit, server, user, password)
+        // The server allows 5 logins a minute, so reuse the session from an earlier test.
+        if (c.sessions.sessionFor(Provider.BookOrbit)?.baseUrl?.trimEnd('/') != server.trimEnd('/')) {
+            c.signIn(Provider.BookOrbit, server, user, password)
+        }
         // Start from a clean book whatever an earlier run left behind.
         c.api.resetReadingState(book().id)
-    }
-
-    @After
-    fun signOut() {
-        if (isEmulator()) c.sessions.clear(Provider.BookOrbit)
     }
 
     @Test

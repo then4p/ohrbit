@@ -83,6 +83,12 @@ object ReadAheadPlanner {
                 val head = (headBytes[i] ?: DEFAULT_HEAD_BYTES).coerceAtMost(size)
                 if (head > 0) ranges += CacheRange(i, 0, head)
             }
+            // An Ogg file's last page gives the player its duration, and it reads that page
+            // before it plays or seeks once the file's length is known (see MediaCaches.rememberLengths).
+            if (isOgg(asset.format)) {
+                val tail = oggTail(size)
+                if (tail > 0) ranges += CacheRange(i, size - tail, size)
+            }
             val msLeftInAsset = (duration - fromMs).coerceAtLeast(0)
             val endMs = if (remainingMs == UNLIMITED || remainingMs >= msLeftInAsset) duration else fromMs + remainingMs
             var end = if (endMs >= duration || bytesPerMs == 0.0) size else (byteAt(endMs) + MARGIN).coerceAtMost(size)
@@ -99,6 +105,16 @@ object ReadAheadPlanner {
     }
 
     fun isMp4(format: String) = format.lowercase() in setOf("m4b", "m4a", "mp4", "aac")
+
+    fun isOgg(format: String) = format.lowercase() in setOf("ogg", "oga", "opus")
+
+    /** Formats the player can only seek in when it knows the file's length (see [MediaCaches.rememberLengths]). */
+    fun needsLength(format: String) = isOgg(format) || format.lowercase() == "flac"
+
+    /** Bytes at the end of an Ogg file that hold its last page: two of the largest possible pages. */
+    fun oggTail(size: Long): Long = minOf(size, 2L * OGG_MAX_PAGE)
+
+    private const val OGG_MAX_PAGE = 65_307L
 }
 
 /**
@@ -170,6 +186,9 @@ class ReadAheadCacher(
                         }
                         pos += len
                     }
+                    // Ranges come in priority order, so an Ogg file's tail lands early and its
+                    // length can be recorded while the rest of the window is still downloading.
+                    caches.rememberLengths(timeline.assets)
                     delay(1) // yield between ranges
                 }
             } finally {
@@ -287,6 +306,7 @@ internal object RangeReader {
 internal object AudioHead {
     private const val ID3_HEADER = 10
     private const val FLAC_MARKER = 4
+    private const val OGG_PAGE_HEADER = 27
     private const val FIRST_FRAMES = 64L * 1024
     private const val MAX_HEAD = 32L * 1024 * 1024
     private val known = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -303,7 +323,7 @@ internal object AudioHead {
         val first = read(0, ID3_HEADER) ?: return null
         val tagEnd = id3TagEnd(first)
         val audioStart = if (tagEnd > 0) tagEnd else 0L
-        val metadataEnd = flacMetadataEnd(audioStart, read)
+        val metadataEnd = flacMetadataEnd(audioStart, read) ?: oggHeadersEnd(audioStart, read)
         val end = metadataEnd ?: (audioStart + FIRST_FRAMES)
         val limit = minOf(MAX_HEAD, size ?: MAX_HEAD)
         return end.coerceIn(ReadAheadPlanner.DEFAULT_HEAD_BYTES.coerceAtMost(limit), limit)
@@ -317,6 +337,28 @@ internal object AudioHead {
         val size = sizeBytes.fold(0L) { acc, b -> (acc shl 7) or b.toLong() }
         val footer = if (header[5].toInt() and 0x10 != 0) ID3_HEADER else 0
         return ID3_HEADER + size + footer
+    }
+
+    /**
+     * The end of an Ogg file's header pages (an Opus or Vorbis file's identification and comment
+     * headers, which may hold cover art) plus the first audio, or null if the file isn't Ogg.
+     * Header pages have a granule position of 0; the first page with a later one carries audio.
+     */
+    private fun oggHeadersEnd(audioStart: Long, read: (Long, Int) -> ByteArray?): Long? {
+        var offset = audioStart
+        repeat(1024) {
+            val page = read(offset, OGG_PAGE_HEADER + 255) ?: return null
+            if (page.size < OGG_PAGE_HEADER || String(page, 0, 4, Charsets.ISO_8859_1) != "OggS") return null
+            val segments = page[26].toInt() and 0xFF
+            if (page.size < OGG_PAGE_HEADER + segments) return null
+            val body = (0 until segments).sumOf { page[OGG_PAGE_HEADER + it].toLong() and 0xFF }
+            var granule = 0L
+            for (b in 13 downTo 6) granule = (granule shl 8) or (page[b].toLong() and 0xFF)
+            offset += OGG_PAGE_HEADER + segments + body
+            if (granule != 0L) return offset + FIRST_FRAMES
+            if (offset > MAX_HEAD) return MAX_HEAD
+        }
+        return null
     }
 
     /** The end of a FLAC file's metadata blocks if the audio starts with FLAC, otherwise null. */

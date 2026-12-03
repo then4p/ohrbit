@@ -309,7 +309,7 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, o
                     zone = zoom?.let { it.zoneStart..it.zoneEnd },
                 )
                 if (zoom != null) {
-                    ZoomedClock(zoom, shownTime, scrubFraction) { StatusLine(np, showSaved, Modifier) }
+                    ZoomedClock(zoom, shownTime, scrubFraction, statusIsProblem = np.error != null || np.waitingForNetwork) { StatusLine(np, showSaved, Modifier) }
                 } else {
                     Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
                         Text(formatClock(shownTime - chStart), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
@@ -360,9 +360,11 @@ fun trimSpeed(s: Float): String = "%.2f".format(s).trimEnd('0').let { if (it.end
  * and minutes, sit at the bar's outer ends. The chapter's (or hour's), in minutes and seconds,
  * sit at the edges of the zoomed zone and move with it. While the finger is outside the zone
  * the chapter times fade away and the book times, which then follow the finger, light up.
+ * The status note sits in a gap between the times; a problem that fits in none of them (such as
+ * "Waiting for connection" when the zone is narrow) gets a line of its own underneath.
  */
 @Composable
-private fun ZoomedClock(zoom: SeekZoom, shownTime: Long, scrub: Float?, status: @Composable () -> Unit) {
+private fun ZoomedClock(zoom: SeekZoom, shownTime: Long, scrub: Float?, statusIsProblem: Boolean, status: @Composable () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     // Same motion as the bar's own zone, so the labels slide along with it.
@@ -399,16 +401,24 @@ private fun ZoomedClock(zoom: SeekZoom, shownTime: Long, scrub: Float?, status: 
         val chStartX = (zl * w).toInt().coerceIn(bookStart.width + gap, maxOf(bookStart.width + gap, w - bookEnd.width - gap - chStart.width))
         val chEndX = ((zr * w).toInt() - chEnd.width).coerceIn(chStartX + chStart.width + gap, maxOf(chStartX + chStart.width + gap, w - bookEnd.width - gap - chEnd.width))
         // The status note goes in whichever gap between the times fits it whole (the zone's
-        // middle first), and is left out rather than cut short when neither does.
+        // middle first). A passing note is left out rather than cut short when none does; a
+        // problem drops to its own line instead, since the listener needs to see it.
         val statusP = m[2].measure(loose)
-        val gaps = listOf(chStartX + chStart.width + gap to chEndX - gap, bookStart.width + gap to chStartX - gap)
+        val gaps = listOf(
+            chStartX + chStart.width + gap to chEndX - gap,
+            bookStart.width + gap to chStartX - gap,
+            chEndX + chEnd.width + gap to w - bookEnd.width - gap,
+        )
         val spot = gaps.firstOrNull { (a, b) -> b - a >= statusP.width }
-        val h = maxOf(bookStart.height, chStart.height, chEnd.height, bookEnd.height, statusP?.height ?: 0)
+        val below = spot == null && statusIsProblem
+        val row = maxOf(bookStart.height, chStart.height, chEnd.height, bookEnd.height, if (spot != null) statusP.height else 0)
+        val h = row + if (below) statusP.height + 2.dp.roundToPx() else 0
         layout(w, h) {
-            fun Placeable.at(x: Int) = place(x, (h - height) / 2)
+            fun Placeable.at(x: Int) = place(x, (row - height) / 2)
             bookStart.at(0)
             chStart.at(chStartX)
             spot?.let { (a, b) -> statusP.at(a + (b - a - statusP.width) / 2) }
+            if (below) statusP.place(((w - statusP.width) / 2).coerceAtLeast(0), h - statusP.height)
             chEnd.at(chEndX)
             bookEnd.at(w - bookEnd.width)
         }

@@ -60,6 +60,30 @@ class ReadAheadPlannerTest {
         assertEquals(CacheRange(0, 100, 200), ranges[0])
         assertEquals(CacheRange(0, 0, 64 * 1024), ranges[1])
     }
+
+    @Test fun `an ogg file also keeps its last pages, before the window`() {
+        val ranges = plan(book("opus", 60), positionMs = 30 * minute)
+        val tail = ReadAheadPlanner.oggTail(60 * mb)
+        assertEquals(CacheRange(0, 0, ReadAheadPlanner.DEFAULT_HEAD_BYTES), ranges[0])
+        assertEquals(CacheRange(0, 60 * mb - tail, 60 * mb), ranges[1])
+        assertTrue(tail >= 65_307)
+    }
+
+    @Test fun `an ogg file played from the start still gets its tail`() {
+        val ranges = plan(book("ogg", 60), positionMs = 0)
+        assertTrue(ranges.any { it.end == 60 * mb })
+    }
+
+    @Test fun `mp3 files get no tail range`() {
+        assertTrue(plan(book("mp3", 60), positionMs = 0).none { it.end == 60 * mb })
+    }
+
+    @Test fun `only formats that seek by file length need it recorded`() {
+        assertTrue(ReadAheadPlanner.needsLength("OPUS"))
+        assertTrue(ReadAheadPlanner.needsLength("flac"))
+        assertTrue(!ReadAheadPlanner.needsLength("mp3"))
+        assertTrue(!ReadAheadPlanner.needsLength("m4b"))
+    }
 }
 
 class AudioHeadTest {
@@ -111,6 +135,30 @@ class AudioHeadTest {
         val flac = "fLaC".toByteArray(Charsets.ISO_8859_1) +
             byteArrayOf(0x84.toByte(), ((pictureLength shr 16) and 0xFF).toByte(), ((pictureLength shr 8) and 0xFF).toByte(), (pictureLength and 0xFF).toByte())
         assertEquals(4 + 4 + pictureLength + 64 * kb, AudioHead.headBytes(100 * kb * kb, reader(flac)))
+    }
+
+    /** One Ogg page whose body is [bodySize] bytes (at most 255 * 255), with the given granule position. */
+    private fun oggPage(granule: Long, bodySize: Int): ByteArray {
+        val laces = mutableListOf<Byte>()
+        var left = bodySize
+        while (left >= 255) { laces += 255.toByte(); left -= 255 }
+        laces += left.toByte()
+        val header = "OggS".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0, 0) +
+            ByteArray(8) { i -> (granule shr (8 * i)).toByte() } + ByteArray(12) + byteArrayOf(laces.size.toByte())
+        return header + laces.toByteArray() + ByteArray(bodySize)
+    }
+
+    @Test fun `ogg header pages with cover art are covered plus the first audio`() {
+        // A 4 MB comment header spans many pages, since one page holds at most ~64 KB.
+        val comment = (1..70).fold(ByteArray(0)) { acc, _ -> acc + oggPage(0, 60_000) }
+        val ogg = oggPage(0, 19) + comment + oggPage(960, 200)
+        val firstAudioEnd = ogg.size.toLong()
+        assertEquals(firstAudioEnd + 64 * kb, AudioHead.headBytes(100 * kb * kb, reader(ogg)))
+    }
+
+    @Test fun `small ogg headers get the default minimum`() {
+        val ogg = oggPage(0, 19) + oggPage(0, 100) + oggPage(960, 200)
+        assertEquals(ReadAheadPlanner.DEFAULT_HEAD_BYTES, AudioHead.headBytes(100 * kb * kb, reader(ogg)))
     }
 
     @Test fun `the header never exceeds the file`() {

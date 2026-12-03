@@ -27,6 +27,8 @@ import com.ohrbit.app.data.SessionStore
 import com.ohrbit.app.data.SettingsStore
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -359,6 +361,7 @@ class PlaybackCoordinator(
         loaded = Loaded(bookId, timeline)
         prefs.edit { putInt(KEY_LAST_BOOK, bookId) }
 
+        withContext(Dispatchers.IO) { caches.rememberLengths(timeline.assets) }
         player.setMediaItems(mediaItems(baseUrl, bookId, timeline), idx, pos)
         player.setPlaybackSpeed(settings.current.speed)
         player.prepare()
@@ -417,6 +420,7 @@ class PlaybackCoordinator(
         val idx = local?.let { timeline.indexOfAsset(it.assetId) }?.takeIf { it >= 0 } ?: 0
         val pos = if (local != null && idx >= 0) local.positionMs else 0L
         loaded = Loaded(bookId, timeline)
+        withContext(Dispatchers.IO) { caches.rememberLengths(timeline.assets) }
         return MediaSession.MediaItemsWithStartPosition(mediaItems(baseUrl, bookId, timeline), idx, pos)
     }
 
