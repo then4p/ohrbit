@@ -1,0 +1,11 @@
+{
+    "data": {
+        "status": "UP",
+        "message": "Application is running smoothly.",
+        "timestamp": "2026-12-04T19:32:47.604577272",
+        "version": "v3.5.1"
+    },
+    "message": "Pong",
+    "status": 200,
+    "timestamp": "2026-12-04T19:32:47.604584378"
+}

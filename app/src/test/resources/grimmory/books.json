@@ -1,0 +1,344 @@
+[
+ {
+  "addedOn": "2026-12-04T19:28:00Z",
+  "audiobookProgress": {
+   "positionMs": 300000,
+   "trackIndex": null,
+   "trackPositionMs": null,
+   "percentage": 41.6
+  },
+  "id": 1,
+  "isPhysical": false,
+  "lastReadTime": "2026-12-04T19:32:47Z",
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 1,
+   "title": "The Orbit of Echoes",
+   "language": "en",
+   "narrator": "Narrator Nova",
+   "audiobookMetadata": {
+    "durationSeconds": 720,
+    "bitrate": 64,
+    "sampleRate": 48000,
+    "channels": 15,
+    "codec": "AAC",
+    "chapterCount": 3
+   },
+   "audiobookCoverUpdatedOn": "2026-12-04T19:28:50Z",
+   "authors": [
+    "Ada Lovelace"
+   ],
+   "categories": [
+    "Audiobook"
+   ]
+  },
+  "metadataMatchScore": 34.4086,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:00Z",
+   "book": true,
+   "bookId": 1,
+   "bookType": "AUDIOBOOK",
+   "extension": "m4b",
+   "fileName": "The Orbit of Echoes.m4b",
+   "filePath": "/books/Audiobooks/Ada Lovelace/The Orbit of Echoes/The Orbit of Echoes.m4b",
+   "fileSizeKb": 5786,
+   "fileSubPath": "Ada Lovelace/The Orbit of Echoes",
+   "folderBased": false,
+   "id": 1
+  },
+  "readStatus": "READING"
+ },
+ {
+  "addedOn": "2026-12-04T19:28:00Z",
+  "audiobookProgress": {
+   "positionMs": 20000,
+   "trackIndex": 1,
+   "trackPositionMs": null,
+   "percentage": 37.0
+  },
+  "id": 2,
+  "isPhysical": false,
+  "lastReadTime": "2026-12-04T19:32:47Z",
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 2,
+   "title": "Signals in the Fog",
+   "seriesNumber": 1.0,
+   "language": "en",
+   "audiobookMetadata": {
+    "durationSeconds": 540,
+    "bitrate": 64,
+    "sampleRate": 44100,
+    "channels": 1,
+    "codec": "mp3",
+    "chapterCount": 1
+   },
+   "authors": [
+    "Grace Hopper"
+   ]
+  },
+  "metadataMatchScore": 25.8064,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:00Z",
+   "book": true,
+   "bookId": 2,
+   "bookType": "AUDIOBOOK",
+   "extension": "mp3",
+   "fileName": "Signals in the Fog",
+   "filePath": "/books/Audiobooks/Grace Hopper/Signals in the Fog",
+   "fileSizeKb": 4220,
+   "fileSubPath": "Grace Hopper",
+   "folderBased": false,
+   "id": 2
+  },
+  "readStatus": "READING"
+ },
+ {
+  "addedOn": "2026-12-04T19:28:00Z",
+  "id": 3,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 3,
+   "title": "A Hundred Small Hours",
+   "language": "en",
+   "narrator": "Narrator Nova",
+   "audiobookMetadata": {
+    "durationSeconds": 6000,
+    "bitrate": 24,
+    "sampleRate": 22050,
+    "channels": 15,
+    "codec": "AAC",
+    "chapterCount": 100
+   },
+   "authors": [
+    "Mary Shelley"
+   ],
+   "categories": [
+    "Audiobook"
+   ]
+  },
+  "metadataMatchScore": 34.4086,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:00Z",
+   "book": true,
+   "bookId": 3,
+   "bookType": "AUDIOBOOK",
+   "extension": "m4b",
+   "fileName": "A Hundred Small Hours.m4b",
+   "filePath": "/books/Audiobooks/Mary Shelley/A Hundred Small Hours/A Hundred Small Hours.m4b",
+   "fileSizeKb": 18209,
+   "fileSubPath": "Mary Shelley/A Hundred Small Hours",
+   "folderBased": false,
+   "id": 3
+  }
+ },
+ {
+  "addedOn": "2026-12-04T19:28:00Z",
+  "id": 4,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 4,
+   "title": "Dungeon Crawler Carl",
+   "language": "en",
+   "audiobookMetadata": {
+    "durationSeconds": 48693,
+    "bitrate": 62,
+    "sampleRate": 22050,
+    "channels": 14,
+    "codec": "AAC",
+    "chapterCount": 50
+   },
+   "authors": [
+    "Matt Dinniman"
+   ],
+   "categories": [
+    "Audiobook"
+   ]
+  },
+  "metadataMatchScore": 34.4086,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:00Z",
+   "book": true,
+   "bookId": 4,
+   "bookType": "AUDIOBOOK",
+   "extension": "m4b",
+   "fileName": "Dungeon Crawler Carl.m4b",
+   "filePath": "/books/Audiobooks/Matt Dinniman/Dungeon Crawler Carl/Dungeon Crawler Carl.m4b",
+   "fileSizeKb": 377374,
+   "fileSubPath": "Matt Dinniman/Dungeon Crawler Carl",
+   "folderBased": false,
+   "id": 4
+  }
+ },
+ {
+  "addedOn": "2026-12-04T19:28:00Z",
+  "id": 5,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 5,
+   "title": "Dungeon Crawler Carl",
+   "publishedDate": "0101-01-01",
+   "seriesName": "Dungeon Crawler Carl",
+   "seriesNumber": 1.0,
+   "language": "en",
+   "coverUpdatedOn": "2026-12-04T19:28:01Z",
+   "authors": [
+    "Matt Dinniman"
+   ]
+  },
+  "metadataMatchScore": 36.5591,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:00Z",
+   "book": true,
+   "bookId": 5,
+   "bookType": "EPUB",
+   "extension": "epub",
+   "fileName": "01. Dungeon Crawler Carl.readaloud.epub",
+   "filePath": "/books/Audiobooks/Matt Dinniman/Dungeon Crawler Carl/01. Dungeon Crawler Carl.readaloud.epub",
+   "fileSizeKb": 379703,
+   "fileSubPath": "Matt Dinniman/Dungeon Crawler Carl",
+   "folderBased": false,
+   "id": 5
+  }
+ },
+ {
+  "addedOn": "2026-12-04T19:28:01Z",
+  "id": 6,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 6,
+   "title": "Dungeon Crawler Carl",
+   "publishedDate": "0101-01-01",
+   "seriesName": "Dungeon Crawler Carl",
+   "seriesNumber": 1.0,
+   "language": "en",
+   "coverUpdatedOn": "2026-12-04T19:28:01Z",
+   "authors": [
+    "Matt Dinniman"
+   ]
+  },
+  "metadataMatchScore": 36.5591,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:01Z",
+   "book": true,
+   "bookId": 6,
+   "bookType": "EPUB",
+   "extension": "epub",
+   "fileName": "01. Dungeon Crawler Carl.epub",
+   "filePath": "/books/Audiobooks/Matt Dinniman/Dungeon Crawler Carl/01. Dungeon Crawler Carl.epub",
+   "fileSizeKb": 2010,
+   "fileSubPath": "Matt Dinniman/Dungeon Crawler Carl",
+   "folderBased": false,
+   "id": 6
+  }
+ },
+ {
+  "addedOn": "2026-12-04T19:28:01Z",
+  "id": 7,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 7,
+   "title": "Dungeon Crawler Carl",
+   "language": "en",
+   "audiobookMetadata": {
+    "durationSeconds": 48693,
+    "bitrate": 62,
+    "sampleRate": 22050,
+    "channels": 14,
+    "codec": "AAC",
+    "chapterCount": 50
+   },
+   "authors": [
+    "Matt Dinniman"
+   ],
+   "categories": [
+    "Audiobook"
+   ]
+  },
+  "metadataMatchScore": 34.4086,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:01Z",
+   "book": true,
+   "bookId": 7,
+   "bookType": "AUDIOBOOK",
+   "extension": "m4b",
+   "fileName": "Linked Carl.m4b",
+   "filePath": "/books/Audiobooks/Matt Dinniman/Linked Carl Audio/Linked Carl.m4b",
+   "fileSizeKb": 377374,
+   "fileSubPath": "Matt Dinniman/Linked Carl Audio",
+   "folderBased": false,
+   "id": 7
+  }
+ },
+ {
+  "addedOn": "2026-12-04T19:28:01Z",
+  "id": 8,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 8,
+   "title": "Dungeon Crawler Carl",
+   "publishedDate": "0101-01-01",
+   "seriesName": "Dungeon Crawler Carl",
+   "seriesNumber": 1.0,
+   "language": "en",
+   "coverUpdatedOn": "2026-12-04T19:28:01Z",
+   "authors": [
+    "Matt Dinniman"
+   ]
+  },
+  "metadataMatchScore": 36.5591,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:01Z",
+   "book": true,
+   "bookId": 8,
+   "bookType": "EPUB",
+   "extension": "epub",
+   "fileName": "Linked Carl.readaloud.epub",
+   "filePath": "/books/Audiobooks/Matt Dinniman/Linked Carl Readalong/Linked Carl.readaloud.epub",
+   "fileSizeKb": 379703,
+   "fileSubPath": "Matt Dinniman/Linked Carl Readalong",
+   "folderBased": false,
+   "id": 8
+  }
+ },
+ {
+  "addedOn": "2026-12-04T19:28:01Z",
+  "id": 9,
+  "isPhysical": false,
+  "libraryId": 1,
+  "libraryName": "Audiobooks",
+  "metadata": {
+   "bookId": 9,
+   "title": "The Opus Archive",
+   "language": "en"
+  },
+  "metadataMatchScore": 12.9032,
+  "primaryFile": {
+   "addedOn": "2026-12-04T19:28:01Z",
+   "book": true,
+   "bookId": 9,
+   "bookType": "AUDIOBOOK",
+   "extension": "opus",
+   "fileName": "The Opus Archive.opus",
+   "filePath": "/books/Audiobooks/Alan Turing/The Opus Archive/The Opus Archive.opus",
+   "fileSizeKb": 7784,
+   "fileSubPath": "Alan Turing/The Opus Archive",
+   "folderBased": false,
+   "id": 9
+  }
+ }
+]

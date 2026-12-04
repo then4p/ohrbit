@@ -16,7 +16,8 @@ enum class Provider(
     val legacyStorage: Boolean = false,
 ) {
     BookOrbit("bookorbit", "BookOrbit", 3000, BackendFeatures(readAlong = true, singleSignOn = true), legacyStorage = true),
-    Audiobookshelf("audiobookshelf", "Audiobookshelf", 13378, BackendFeatures(readAlong = false));
+    Audiobookshelf("audiobookshelf", "Audiobookshelf", 13378, BackendFeatures(readAlong = false)),
+    Grimmory("grimmory", "Grimmory", 6060, BackendFeatures(readAlong = false));
 
     companion object {
         /** The provider of installs from before providers existed. */

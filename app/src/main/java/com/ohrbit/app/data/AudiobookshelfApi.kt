@@ -260,7 +260,7 @@ object AbsMapping {
 
 /**
  * Evaluates Ohrbit's BookOrbit-shaped [BookQuery] (filter tree, sort, page, search) against the
- * whole catalogue in memory, since Audiobookshelf's own filters work per library and differ.
+ * whole catalogue in memory, since Audiobookshelf's and Grimmory's own filters work differently.
  */
 object AbsQuery {
     data class Entry(val card: BookCard, val lastUpdate: Long, val inProgress: Boolean, val started: Boolean)

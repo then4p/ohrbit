@@ -1,0 +1,38 @@
+{
+    "bookId": 1,
+    "bookFileId": 1,
+    "title": "The Orbit of Echoes",
+    "author": "Ada Lovelace",
+    "narrator": "Narrator Nova",
+    "durationMs": 720000,
+    "bitrate": 64,
+    "codec": "AAC",
+    "sampleRate": 48000,
+    "channels": 15,
+    "totalSizeBytes": 5924864,
+    "folderBased": false,
+    "chapters": [
+        {
+            "index": 0,
+            "title": "Chapter 1: Departure",
+            "startTimeMs": 0,
+            "endTimeMs": 240000,
+            "durationMs": 240000
+        },
+        {
+            "index": 1,
+            "title": "Chapter 2: The Long Coast",
+            "startTimeMs": 240000,
+            "endTimeMs": 480000,
+            "durationMs": 240000
+        },
+        {
+            "index": 2,
+            "title": "Chapter 3: Homecoming",
+            "startTimeMs": 480000,
+            "endTimeMs": 720000,
+            "durationMs": 240000
+        }
+    ],
+    "tracks": null
+}

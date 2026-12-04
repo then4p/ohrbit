@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Icon
@@ -20,6 +21,7 @@ private val Provider.logoRes: Int
     get() = when (this) {
         Provider.BookOrbit -> R.drawable.logo_bookorbit
         Provider.Audiobookshelf -> R.drawable.logo_audiobookshelf
+        Provider.Grimmory -> R.drawable.logo_grimmory
     }
 
 /** The shape each logo is drawn in, matching how the service shows it. */
@@ -27,6 +29,8 @@ private val Provider.logoShape: Shape
     get() = when (this) {
         Provider.BookOrbit -> RoundedCornerShape(22)
         Provider.Audiobookshelf -> CircleShape
+        // The book-shaped mark has its own silhouette; drawn as is.
+        Provider.Grimmory -> RectangleShape
     }
 
 /** A provider's own logo. Decorative: always shown next to its name. */

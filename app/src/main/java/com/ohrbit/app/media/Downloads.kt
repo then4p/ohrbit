@@ -249,6 +249,8 @@ class AppDownloadService : ProviderDownloadService(Provider.BookOrbit, notificat
 
 class AbsDownloadService : ProviderDownloadService(Provider.Audiobookshelf, notificationId = 3, jobId = 8)
 
+class GrimmoryDownloadService : ProviderDownloadService(Provider.Grimmory, notificationId = 4, jobId = 9)
+
 /** What we store with each download request: the book title (for the notification) and the part's size. */
 internal data class DownloadMeta(val title: String, val bytes: Long?) {
     fun encode(): ByteArray = "$title\n${bytes ?: ""}".toByteArray()

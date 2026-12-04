@@ -10,11 +10,16 @@
 #   make abs-down       stop Audiobookshelf (data is kept); server-down stops it too
 #   make abs-reset      stop and delete all Audiobookshelf data (books are kept)
 #   make abs-logs       follow the Audiobookshelf log
+#   make grimmory-up    start a local Grimmory (port 6060), create the admin and library, upload covers
+#   make grimmory-scan  rescan the Grimmory library
+#   make grimmory-down  stop Grimmory (data is kept); server-down stops it too
+#   make grimmory-reset stop and delete all Grimmory data (books are kept)
+#   make grimmory-logs  follow the Grimmory log
 #   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
-#                      all of them: SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.OfflineResumeServerTest
+#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
-# Audiobookshelf works the same way (emulator address 10.0.2.2:13378).
+# Audiobookshelf and Grimmory work the same way (emulator addresses 10.0.2.2:13378 and 10.0.2.2:6060).
 # Then sign in from Ohrbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
 
 TS          := testserver
@@ -23,6 +28,8 @@ ADMIN_USER  ?= admin
 ADMIN_PASS  ?= Orbit-Test-2026
 ABS_PORT    ?= 13378
 ABS_COMPOSE := ABS_UID=$$(id -u) ABS_GID=$$(id -g) ABS_PORT=$(ABS_PORT) docker compose -f $(TS)/abs/docker-compose.yml
+GRIMMORY_PORT    ?= 6060
+GRIMMORY_COMPOSE := GRIMMORY_UID=$$(id -u) GRIMMORY_GID=$$(id -g) GRIMMORY_PORT=$(GRIMMORY_PORT) docker compose -f $(TS)/grimmory/docker-compose.yml
 SETUP_TOKEN := orbit-local-setup-token-0123456789abcdef
 COMPOSE     := docker compose --project-directory $(TS) -f $(TS)/docker-compose.yml
 LAN_IP      := $(or $(shell ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($$i=="src") print $$(i+1)}'),$(shell ipconfig getifaddr en0 2>/dev/null))
@@ -37,7 +44,7 @@ EMULATOR    := $(SDK)/emulator/emulator
 ADB         := $(SDK)/platform-tools/adb
 SERVER_TESTS ?= com.ohrbit.app.ResetProgressServerTest
 
-.PHONY: help books server-up server-down server-reset server-logs scan test-server abs-up abs-down abs-reset abs-logs abs-scan
+.PHONY: help books server-up server-down server-reset server-logs scan test-server abs-up abs-down abs-reset abs-logs abs-scan grimmory-up grimmory-down grimmory-reset grimmory-logs grimmory-scan
 help:
 	@sed -n 's/^#   //p' Makefile
 
@@ -65,7 +72,7 @@ server-up: books $(TS)/.env
 scan: books
 	@$(TS)/bootstrap.sh http://localhost:$(PORT) $(SETUP_TOKEN) $(ADMIN_USER) $(ADMIN_PASS)
 
-server-down: abs-down
+server-down: abs-down grimmory-down
 	$(COMPOSE) down
 
 server-logs:
@@ -101,6 +108,31 @@ abs-reset:
 	@# The server runs as the host user, so the data is deletable directly.
 	rm -r -f $(TS)/abs/data
 
+grimmory-up: books
+	@mkdir -p $(TS)/grimmory/data/app $(TS)/grimmory/data/bookdrop $(TS)/grimmory/data/db
+	$(GRIMMORY_COMPOSE) up -d
+	@$(TS)/grimmory/bootstrap.sh http://localhost:$(GRIMMORY_PORT) $(ADMIN_USER) $(ADMIN_PASS) $(TS)/books
+	@echo
+	@echo "Grimmory is running. Sign in as $(ADMIN_USER) / $(ADMIN_PASS) at:"
+	@echo "  emulator:  10.0.2.2:$(GRIMMORY_PORT)"
+	@echo "  phone:     $(LAN_IP):$(GRIMMORY_PORT)   (same Wi-Fi; allow port $(GRIMMORY_PORT) in your firewall)"
+	@echo "  browser:   http://localhost:$(GRIMMORY_PORT)"
+
+grimmory-scan: books
+	@$(TS)/grimmory/bootstrap.sh http://localhost:$(GRIMMORY_PORT) $(ADMIN_USER) $(ADMIN_PASS) $(TS)/books
+
+grimmory-down:
+	$(GRIMMORY_COMPOSE) down
+
+grimmory-logs:
+	$(GRIMMORY_COMPOSE) logs -f --tail=100 grimmory
+
+grimmory-reset:
+	$(GRIMMORY_COMPOSE) down -v
+	@# The database files belong to the database container's user, so delete them from inside a container.
+	docker run --rm --entrypoint sh -v "$(CURDIR)/$(TS)/grimmory/data:/d" lscr.io/linuxserver/mariadb:11.4.8 -c 'rm -rf /d/*'
+	rm -r -f $(TS)/grimmory/data
+
 test-server:
 	@curl -sf -m 3 http://localhost:$(PORT)/api/v1/auth/setup-status >/dev/null || { echo "Test server isn't running: make server-up" >&2; exit 1; }
 	@SERIAL=$$($(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'); \
@@ -113,7 +145,7 @@ test-server:
 	fi; \
 	echo "Waiting for $$SERIAL to boot"; \
 	until [ "$$($(ADB) -s $$SERIAL shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done; \
-	$(ADB) -s $$SERIAL reverse tcp:$(PORT) tcp:$(PORT) >/dev/null; \
+	for P in $(PORT) $(ABS_PORT) $(GRIMMORY_PORT); do $(ADB) -s $$SERIAL reverse tcp:$$P tcp:$$P >/dev/null; done; \
 	ANDROID_SERIAL=$$SERIAL ANDROID_HOME="$(SDK)" $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") ./gradlew :app:connectedDebugAndroidTest \
 	  -Pandroid.testInstrumentationRunnerArguments.class=$(SERVER_TESTS) \
 	  -Pandroid.testInstrumentationRunnerArguments.ohrbitServer=http://localhost:$(PORT) \

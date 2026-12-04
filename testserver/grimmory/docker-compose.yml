@@ -1,0 +1,47 @@
+# A throwaway Grimmory server for testing Ohrbit. Use it through the Makefile (`make grimmory-up`).
+name: ohrbit-grimmory
+
+services:
+  grimmory:
+    container_name: ohrbit-grimmory
+    image: ghcr.io/grimmory-tools/grimmory:latest
+    # Never restart on its own: the server runs only between `make grimmory-up` and `make server-down`.
+    restart: "no"
+    environment:
+      USER_ID: "${GRIMMORY_UID:-1000}"
+      GROUP_ID: "${GRIMMORY_GID:-1000}"
+      TZ: Etc/UTC
+      DATABASE_URL: jdbc:mariadb://mariadb:3306/grimmory
+      DATABASE_USERNAME: grimmory
+      # Only reachable inside this compose network, and the data is throwaway.
+      DATABASE_PASSWORD: ohrbit-test-db
+      FORCE_DISABLE_OIDC: "true"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    ports:
+      - "${GRIMMORY_PORT:-6060}:6060"
+    volumes:
+      - ./data/app:/app/data
+      - ../books:/books:ro
+      - ./data/bookdrop:/bookdrop
+
+  mariadb:
+    container_name: ohrbit-grimmory-db
+    image: lscr.io/linuxserver/mariadb:11.4.8
+    restart: "no"
+    environment:
+      PUID: "${GRIMMORY_UID:-1000}"
+      PGID: "${GRIMMORY_GID:-1000}"
+      TZ: Etc/UTC
+      MYSQL_ROOT_PASSWORD: ohrbit-test-root
+      MYSQL_DATABASE: grimmory
+      MYSQL_USER: grimmory
+      MYSQL_PASSWORD: ohrbit-test-db
+    volumes:
+      - ./data/db:/config
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20

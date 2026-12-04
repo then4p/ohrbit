@@ -18,12 +18,14 @@ import androidx.media3.exoplayer.offline.DownloadService
 import com.ohrbit.app.data.AudiobookshelfApi
 import com.ohrbit.app.data.BackendApi
 import com.ohrbit.app.data.BookOrbitApi
+import com.ohrbit.app.data.GrimmoryApi
 import com.ohrbit.app.data.IdMap
 import com.ohrbit.app.data.Provider
 import com.ohrbit.app.data.Session
 import com.ohrbit.app.data.SignIn
 import com.ohrbit.app.media.AbsDownloadService
 import com.ohrbit.app.media.AppDownloadService
+import com.ohrbit.app.media.GrimmoryDownloadService
 import kotlinx.coroutines.flow.StateFlow
 import okio.FileSystem
 import okio.Path
@@ -58,11 +60,13 @@ object ProviderRegistry {
     fun createApi(p: Provider, http: HttpClients, sessions: SessionStore, root: File): BackendApi = when (p) {
         Provider.BookOrbit -> BookOrbitApi(http, sessions)
         Provider.Audiobookshelf -> AudiobookshelfApi(http, sessions, IdMap(File(root, "ids.json")))
+        Provider.Grimmory -> GrimmoryApi(http, sessions)
     }
 
     fun downloadService(p: Provider): Class<out DownloadService> = when (p) {
         Provider.BookOrbit -> AppDownloadService::class.java
         Provider.Audiobookshelf -> AbsDownloadService::class.java
+        Provider.Grimmory -> GrimmoryDownloadService::class.java
     }
 }
 

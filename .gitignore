@@ -20,6 +20,7 @@ local.properties
 /testserver/data
 /testserver/books
 /testserver/abs/data
+/testserver/grimmory/data
 
 # Kotlin compiler caches
 .kotlin/
