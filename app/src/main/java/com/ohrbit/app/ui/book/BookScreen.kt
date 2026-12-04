@@ -151,6 +151,8 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
     val currentChapter = timeline?.chapterIndexAt(globalPos) ?: -1
     val download = downloads[bookId]
 
+    // Swiping right brings back the player, when it's playing this book (the player sits to the left).
+    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = true, enabled = isCurrent, onOpen = { navigator.swipeBackToPlayer(true) }) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},
@@ -297,6 +299,7 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
                 }
             }
         }
+    }
     }
 
     if (confirmRemove) {

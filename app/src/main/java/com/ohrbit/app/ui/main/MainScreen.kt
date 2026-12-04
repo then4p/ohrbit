@@ -124,6 +124,11 @@ class Navigator(
     val revealSeries: (String) -> Unit = {},
     /** The swiped player has left the screen. */
     val playerSwipedAway: () -> Unit = {},
+    /**
+     * A page beside the player was swiped back to it: the player comes in from the left (from a
+     * book's page) or the right (from a series). A page the player was swiped away to closes.
+     */
+    val swipeBackToPlayer: (fromLeft: Boolean) -> Unit = {},
 )
 
 @Composable
@@ -138,21 +143,24 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     // How the player arrives and leaves. From a book's page it slides in from the left (the
     // opposite of swiping it left to get back to that page); swiped sideways it has already left
     // the screen by the time it closes, so it just goes.
-    var playerFromLeft by remember { mutableStateOf(false) }
+    // -1 from the left, 1 from the right, 0 up from the bottom.
+    var playerFrom by remember { mutableStateOf(0) }
+    // The page the player was last swiped away to; swiping back to the player closes it.
+    var revealedEntry by remember { mutableStateOf<String?>(null) }
     var playerSwiped by remember { mutableStateOf(false) }
     // Pages swiped in from beside the player use its spring and direction (series come from the left).
     var revealFromLeft by remember { mutableStateOf<Boolean?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // The page under a player sliding in from the left gets pushed right a little, like a drill-in.
     val pushed = remember { androidx.compose.animation.core.Animatable(0f) }
-    fun showPlayer(fromLeft: Boolean = false) {
+    fun showPlayer(fromLeft: Boolean = false, fromRight: Boolean = false) {
         if (playerOpen) return
-        playerFromLeft = fromLeft
+        playerFrom = if (fromLeft) -1 else if (fromRight) 1 else 0
         playerSwiped = false
         revealFromLeft = null
         playerOpen = true
-        if (fromLeft) scope.launch {
-            pushed.animateTo(0.25f, com.ohrbit.app.ui.player.PlayerSwipeSpring)
+        if (fromLeft || fromRight) scope.launch {
+            pushed.animateTo(if (fromLeft) 0.25f else -0.25f, com.ohrbit.app.ui.player.PlayerSwipeSpring)
             pushed.snapTo(0f) // hidden under the player by now
         }
     }
@@ -183,16 +191,30 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
         openSeries = { name -> playerOpen = false; nav.navigate(SeriesRoute(name)) { launchSingleTop = true } },
         revealBook = { id ->
             revealFromLeft = false
-            if (nav.currentBackStackEntry?.destination?.hasRoute<BookRoute>() != true || nav.currentBackStackEntry?.toRoute<BookRoute>()?.id != id)
+            if (nav.currentBackStackEntry?.destination?.hasRoute<BookRoute>() != true || nav.currentBackStackEntry?.toRoute<BookRoute>()?.id != id) {
                 nav.navigate(BookRoute(id)) { launchSingleTop = true }
+                revealedEntry = nav.currentBackStackEntry?.id
+            }
         },
         revealSeries = { name ->
             revealFromLeft = true
-            if (nav.currentBackStackEntry?.destination?.hasRoute<SeriesRoute>() != true || nav.currentBackStackEntry?.toRoute<SeriesRoute>()?.name != name)
+            if (nav.currentBackStackEntry?.destination?.hasRoute<SeriesRoute>() != true || nav.currentBackStackEntry?.toRoute<SeriesRoute>()?.name != name) {
                 nav.navigate(SeriesRoute(name)) { launchSingleTop = true }
+                revealedEntry = nav.currentBackStackEntry?.id
+            }
         },
         // The pages have started moving by now, so later navigation is back to the usual slides.
         playerSwipedAway = { playerSwiped = true; playerOpen = false; revealFromLeft = null },
+        swipeBackToPlayer = { fromLeft ->
+            val entry = nav.currentBackStackEntry?.id
+            showPlayer(fromLeft = fromLeft, fromRight = !fromLeft)
+            if (entry != null && entry == revealedEntry) scope.launch {
+                // Closed once the player covers it, so it's simply gone when the player leaves again.
+                kotlinx.coroutines.delay(700)
+                if (nav.currentBackStackEntry?.id == entry) nav.popBackStack()
+                revealedEntry = null
+            }
+        },
     )
 
     // Predictive back: the player shrinks and lifts its corners as the back gesture progresses,
@@ -341,7 +363,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
 
         AnimatedVisibility(
             visible = playerOpen && nowPlaying != null,
-            enter = if (playerFromLeft) slideInHorizontally(com.ohrbit.app.ui.player.PlayerSwipeOffsetSpring) { -it }
+            enter = if (playerFrom != 0) slideInHorizontally(com.ohrbit.app.ui.player.PlayerSwipeOffsetSpring) { it * playerFrom }
                 else slideInVertically(motion.slowSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
             exit = if (playerSwiped) ExitTransition.None
                 else slideOutVertically(motion.defaultSpatialSpec()) { it } + fadeOut(motion.defaultEffectsSpec()),

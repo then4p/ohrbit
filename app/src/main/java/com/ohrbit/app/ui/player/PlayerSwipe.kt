@@ -4,7 +4,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -130,5 +137,69 @@ fun PlayerSwipe(
             },
             content = content,
         )
+    }
+}
+
+/**
+ * A page beside the big player: swiping toward the player's side brings it back. The player
+ * comes in from the left on a book's page and from the right on a series page, the reverse of
+ * how the player left. A slim handle on that edge shows the page can be swiped.
+ */
+@Composable
+fun SwipeToPlayer(
+    /** The player is to the left (swipe right to bring it in), or to the right. */
+    playerOnLeft: Boolean,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val x = remember { Animatable(0f) }
+    val open by rememberUpdatedState(onOpen)
+    val sign = if (playerOnLeft) 1f else -1f
+    Box(
+        Modifier.fillMaxSize().then(
+            if (!enabled) Modifier else Modifier.pointerInput(playerOnLeft) {
+                val tracker = VelocityTracker()
+                var dx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dx = 0f; tracker.resetTracking() },
+                    onDragCancel = { scope.launch { x.animateTo(0f, PlayerSwipeSpring) } },
+                    onDragEnd = {
+                        val v = tracker.calculateVelocity().x * sign
+                        val moved = dx * sign
+                        if (moved > size.width * 0.2f || (moved > 0 && v > 1200f)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                            open()
+                            // The player slides in over the page; once it's covered, put it back.
+                            scope.launch { kotlinx.coroutines.delay(700); x.snapTo(0f) }
+                        } else scope.launch { x.animateTo(0f, PlayerSwipeSpring) }
+                    },
+                ) { change, drag ->
+                    change.consume()
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    dx += drag
+                    // Toward the player it follows the finger, at a slower pace; the other way it holds.
+                    scope.launch { x.snapTo(if (dx * sign > 0) dx * 0.5f else 0f) }
+                }
+            }
+        )
+    ) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationX = x.value }) { content() }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = enabled,
+            enter = androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.fadeOut(),
+            modifier = Modifier.align(if (playerOnLeft) Alignment.CenterStart else Alignment.CenterEnd),
+        ) {
+            // Stretches a little as the page is pulled, like the chapters sheet's drag handle.
+            val pull = (abs(x.value) / 120f).coerceIn(0f, 1f)
+            Box(
+                Modifier.padding(horizontal = 6.dp).size(width = 4.dp, height = 40.dp + 16.dp * pull)
+                    .graphicsLayer { translationX = x.value }
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f + 0.4f * pull), CircleShape),
+            )
+        }
     }
 }

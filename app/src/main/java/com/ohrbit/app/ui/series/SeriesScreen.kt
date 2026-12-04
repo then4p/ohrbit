@@ -84,6 +84,8 @@ fun SeriesScreen(name: String, navigator: Navigator) {
     val scheme = MaterialTheme.colorScheme
     val authors = state.books.flatMap { it.authors }.distinct().joinToString(", ")
 
+    // The series slid in from the left of the player, so swiping left goes back to it.
+    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = false, enabled = nowPlaying != null, onOpen = { navigator.swipeBackToPlayer(false) }) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},
@@ -127,6 +129,7 @@ fun SeriesScreen(name: String, navigator: Navigator) {
                 ) { navigator.openBook(card.id) }
             }
         }
+    }
     }
 }
 
