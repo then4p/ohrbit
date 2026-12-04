@@ -12,6 +12,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.FilledTonalIconToggleButton
 import com.ohrbit.app.ui.common.WavyBar
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleOut
@@ -144,16 +145,28 @@ fun PlayerScreen(np: NowPlaying, onCollapse: () -> Unit, navigator: Navigator) {
     val coverColor = if (settings.coverColors) rememberCoverColor(np.bookId, hasCover, card?.coverVersion) else null
     val coverScheme = remember(coverColor) { coverColor?.let(::coverColorScheme) }
     LightSystemBarIcons(enabled = coverScheme != null)
-    MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
-        PlayerContent(np, card, coverMode = coverScheme != null, onCollapse = onCollapse)
+    // Up: the chapters. Left: this book's page. Right: its series, when it's in one.
+    var chaptersRequest by remember { mutableIntStateOf(0) }
+    val series = card?.seriesName?.takeIf { it.isNotBlank() }
+    PlayerSwipe(
+        onLeft = { navigator.revealBook(np.bookId) },
+        onRight = series?.let { name -> { navigator.revealSeries(name) } },
+        onUp = if (np.chapters.size > 1) ({ chaptersRequest++ }) else null,
+        onDown = onCollapse,
+        onSwipedAway = navigator.playerSwipedAway,
+    ) {
+        MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
+            PlayerContent(np, card, coverMode = coverScheme != null, chaptersRequest = chaptersRequest, onCollapse = onCollapse)
+        }
     }
 }
 
 @Composable
-private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, onCollapse: () -> Unit) {
+private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, chaptersRequest: Int, onCollapse: () -> Unit) {
     val c = appContainer()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf<Sheet?>(null) }
+    LaunchedEffect(chaptersRequest) { if (chaptersRequest > 0) sheet = Sheet.Chapters }
     val scheme = MaterialTheme.colorScheme
 
     // The seek bar spans the current chapter (fine control, like Google Play Books), the whole

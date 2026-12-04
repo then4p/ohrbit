@@ -169,6 +169,37 @@ class LibraryRepository(
 
     fun cachedCard(id: Int): BookCard? = _snapshot.value.books[id]
 
+    /**
+     * Every audiobook in a series, in reading order. The server search also matches series names,
+     * so it narrows the list and the exact name decides. Offline, it uses every book seen before.
+     */
+    suspend fun series(name: String): Pair<List<BookCard>, Boolean> {
+        fun same(card: BookCard) = card.seriesName?.trim().equals(name.trim(), ignoreCase = true)
+        val (found, offline) = try {
+            val cards = mutableListOf<BookCard>()
+            for (page in 0 until 10) {
+                val result = api.queryBooks(
+                    BookQuery(
+                        filter = RuleGroup(rules = listOf(audioOnly)),
+                        sort = listOf(SortSpec("title", "asc")),
+                        pagination = Pagination(page, 100),
+                        q = name,
+                    )
+                )
+                cards += result.items
+                if (result.items.isEmpty() || cards.size >= result.total) break
+            }
+            remember(cards)
+            cards.filter(::same) to false
+        } catch (e: ApiException) {
+            if (e.code < 500) throw e
+            _snapshot.value.books.values.filter(::same) to true
+        } catch (_: java.io.IOException) {
+            _snapshot.value.books.values.filter(::same) to true
+        }
+        return found.distinctBy(BookCard::id).sortedWith(compareBy({ seriesPosition(it) ?: Double.MAX_VALUE }, { it.displayTitle.lowercase() })) to offline
+    }
+
     suspend fun detail(id: Int): BookDetail? = try {
         api.bookDetail(id).also { d -> detailStore.update { it + (id to d) } }
     } catch (e: java.io.IOException) {
@@ -235,3 +266,7 @@ class LibraryRepository(
         _snapshot.value = LibrarySnapshot()
     }
 }
+
+/** A book's number in its series (1, 2, 2.5 …), when it has one. */
+fun seriesPosition(card: BookCard): Double? =
+    (card.seriesIndex as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
