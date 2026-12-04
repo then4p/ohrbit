@@ -17,7 +17,11 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -32,17 +36,32 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+/** Sideways speed, in px/s, that counts as a flick (about 200 dp/s on a typical phone). */
+private const val SwipeFlick = 600f
+
 /** Pages swiped in from beside the player move on this spring, so the two travel together. */
 val PlayerSwipeSpring: FiniteAnimationSpec<Float> = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
 val PlayerSwipeOffsetSpring: FiniteAnimationSpec<IntOffset> = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1))
 
 /**
- * The big player follows the finger. Sideways it moves fully and lifts into a card, revealing
- * the page it's heading to; up and down it only gives a little unless there's somewhere to go.
+ * Where a sideways swipe of the big player is: which way it's going (-1 left, 1 right, 0 not
+ * at all) and how far, in pixels. The page beside the player moves in step with it.
+ */
+@Stable
+class PlayerSideSwipe {
+    var side by mutableIntStateOf(0)
+    var offset by mutableFloatStateOf(0f)
+}
+
+/**
+ * The big player follows the finger. Sideways it moves fully and lifts into a card, with the
+ * page beside it moving in alongside; up and down it only gives a little unless there's
+ * somewhere to go.
  *
- * [onLeft] and [onRight] are called as soon as a sideways swipe commits, so the next page can
- * start moving in with the player; [onSwipedAway] once the player is off screen. A null action
- * means that direction has nothing behind it, and the player springs back.
+ * [onLeft] and [onRight] put the page on that side in place, as soon as a drag heads that way,
+ * so it's the only thing that shows beside the player; [onPeekCancelled] takes it away again if
+ * the player springs back, and [onSwipedAway] runs once the player is off screen. A null
+ * action means that direction has nothing beside it, and the player only gives a little.
  */
 @Composable
 fun PlayerSwipe(
@@ -50,7 +69,9 @@ fun PlayerSwipe(
     onRight: (() -> Unit)?,
     onUp: (() -> Unit)?,
     onDown: () -> Unit,
+    onPeekCancelled: () -> Unit,
     onSwipedAway: () -> Unit,
+    sideSwipe: PlayerSideSwipe,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -62,6 +83,10 @@ fun PlayerSwipe(
     val up by rememberUpdatedState(onUp)
     val down by rememberUpdatedState(onDown)
     val away by rememberUpdatedState(onSwipedAway)
+    val peekCancelled by rememberUpdatedState(onPeekCancelled)
+    // The side whose page is in place beside the player. It outlives a drag that ends while the
+    // player is still springing back, so a quick second drag carries on with the same page.
+    var dir = 0
 
     // The gesture is read on this box, which stays put; the player inside it moves.
     Box(
@@ -71,30 +96,31 @@ fun PlayerSwipe(
             var dx = 0f
             var dy = 0f
             fun settle() {
-                scope.launch { x.animateTo(0f, PlayerSwipeSpring) }
+                scope.launch {
+                    x.animateTo(0f, PlayerSwipeSpring) { sideSwipe.offset = value }
+                    if (dir != 0) { dir = 0; sideSwipe.side = 0; peekCancelled() }
+                }
                 scope.launch { y.animateTo(0f, PlayerSwipeSpring) }
             }
             detectDragGestures(
-                onDragStart = { horizontal = null; dx = 0f; dy = 0f; tracker.resetTracking() },
+                onDragStart = { horizontal = null; dx = x.value; dy = 0f; tracker.resetTracking() },
                 onDragCancel = { settle() },
                 onDragEnd = {
                     val v = tracker.calculateVelocity()
                     val w = size.width.toFloat()
                     val h = size.height.toFloat()
                     if (horizontal == true) {
-                        val go = when {
-                            dx < 0 && (dx < -w * 0.25f || v.x < -1500f) -> left?.let { it to -w }
-                            dx > 0 && (dx > w * 0.25f || v.x > 1500f) -> right?.let { it to w }
-                            else -> null
-                        }
-                        if (go == null) settle() else {
+                        val d = dir
+                        // Like a pager: a flick that way goes, or a short drag that isn't flicked back.
+                        val flick = v.x * d
+                        if (d != 0 && dx * d > 0 && (flick > SwipeFlick || (dx * d > w * 0.12f && flick > -SwipeFlick))) {
                             haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                            go.first()
                             scope.launch {
-                                x.animateTo(go.second, PlayerSwipeSpring, initialVelocity = v.x)
+                                x.animateTo(d * w, PlayerSwipeSpring, initialVelocity = v.x) { sideSwipe.offset = value }
+                                dir = 0
                                 away()
                             }
-                        }
+                        } else settle()
                     } else {
                         val upAction = up
                         when {
@@ -113,9 +139,15 @@ fun PlayerSwipe(
                 if (horizontal == null) horizontal = abs(drag.x) > abs(drag.y)
                 if (horizontal == true) {
                     dx += drag.x
-                    // Full travel toward a page; a little give toward nothing.
-                    val free = (dx < 0 && left != null) || (dx > 0 && right != null)
-                    scope.launch { x.snapTo(if (free) dx else dx * 0.15f) }
+                    if (dir == 0 && dx != 0f) {
+                        val d = if (dx < 0) -1 else 1
+                        val action = if (d < 0) left else right
+                        if (action != null) { dir = d; sideSwipe.side = d; action() }
+                    }
+                    // Full travel toward the page beside; a little give the other way.
+                    val to = if (dir != 0 && dx * dir > 0) dx else dx * 0.15f
+                    sideSwipe.offset = to
+                    scope.launch { x.snapTo(to) }
                 } else {
                     dy += drag.y
                     // Down follows the finger (it closes the player); up only hints at the chapters.
@@ -142,7 +174,7 @@ fun PlayerSwipe(
 
 /**
  * A page beside the big player: swiping toward the player's side brings it back. The player
- * comes in from the left on a book's page and from the right on a series page, the reverse of
+ * comes in from the right on a book's page and from the left on a series page, the reverse of
  * how the player left. A slim handle on that edge shows the page can be swiped.
  */
 @Composable
@@ -169,7 +201,7 @@ fun SwipeToPlayer(
                     onDragEnd = {
                         val v = tracker.calculateVelocity().x * sign
                         val moved = dx * sign
-                        if (moved > size.width * 0.2f || (moved > 0 && v > 1200f)) {
+                        if (moved > 0 && (v > SwipeFlick || (moved > size.width * 0.1f && v > -SwipeFlick))) {
                             haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                             open()
                             // The player slides in over the page; once it's covered, put it back.

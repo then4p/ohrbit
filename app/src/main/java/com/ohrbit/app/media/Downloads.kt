@@ -55,7 +55,7 @@ data class BookDownload(
  */
 class DownloadTracker(
     private val context: Context,
-    caches: MediaCaches,
+    private val caches: MediaCaches,
     private val scope: CoroutineScope,
     wifiOnly: Boolean,
     indexName: String,
@@ -77,6 +77,8 @@ class DownloadTracker(
     private val _books = MutableStateFlow<Map<Int, BookDownload>>(emptyMap())
     val books: StateFlow<Map<Int, BookDownload>> = _books.asStateFlow()
     private var ticker: Job? = null
+    // Books whose read-ahead copy has already been cleared since the app started.
+    private val pruned = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
 
     init {
         manager.addListener(object : DownloadManager.Listener {
@@ -114,8 +116,24 @@ class DownloadTracker(
 
     fun remove(bookId: Int) {
         _books.value[bookId] ?: return
+        pruned.remove(bookId)
         val ids = allDownloads().filter { bookIdOf(it.request.id) == bookId }.map { it.request.id }
         for (id in ids) DownloadService.sendRemoveDownload(context, service, id, false)
+    }
+
+    /**
+     * A downloaded book plays from the download, so whatever read-ahead saved of it is dead
+     * weight: free that room for other books. Runs once per book each time the app starts, which
+     * also tidies books downloaded before this was in place.
+     */
+    private fun pruneReadAhead(grouped: Map<Int?, List<Download>>) {
+        for ((bookId, downloads) in grouped) {
+            if (bookId == null || !downloads.all { it.state == Download.STATE_COMPLETED } || !pruned.add(bookId)) continue
+            val keys = downloads.mapNotNull { it.request.customCacheKey }.distinct()
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                for (key in keys) runCatching { caches.streamCache.removeResource(key) }
+            }
+        }
     }
 
     fun refresh() {
@@ -135,6 +153,7 @@ class DownloadTracker(
             }
             bookId to BookDownload(bookId, state, done, total, waitingForWifi = notMet and Requirements.NETWORK_UNMETERED != 0 && state != BookDownload.State.Completed)
         }.toMap()
+        pruneReadAhead(grouped)
         // Progress isn't pushed by DownloadManager; poll while anything is in flight.
         val inFlight = _books.value.values.any { it.state == BookDownload.State.Downloading || it.state == BookDownload.State.Queued }
         if (inFlight && ticker?.isActive != true) {

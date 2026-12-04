@@ -109,7 +109,7 @@ fun DownloadsScreen(navigator: Navigator) {
                     modifier = Modifier.animateItem().bookClick(card) { navigator.openBook(d.bookId) }.padding(horizontal = 4.dp),
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
                     leadingContent = {
-                        BookCover(d.bookId, card?.displayTitle ?: "", card?.hasCover ?: false, card?.coverVersion, Modifier.size(56.dp), RoundedCornerShape(10.dp), finished = card?.isFinished == true)
+                        BookCover(d.bookId, card?.displayTitle ?: "", card?.hasCover ?: false, card?.coverVersion, Modifier.size(56.dp), RoundedCornerShape(10.dp), finished = card?.isFinished == true, downloadBadge = false)
                     },
                     headlineContent = { Text(card?.displayTitle ?: "Book ${d.bookId}", maxLines = 1) },
                     supportingContent = {

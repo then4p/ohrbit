@@ -87,6 +87,7 @@ import com.ohrbit.app.ui.settings.SettingsScreen
 import kotlinx.serialization.Serializable
 import com.ohrbit.app.ui.series.SeriesScreen
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import androidx.navigation.NavDestination
 
 @Serializable object HomeRoute
@@ -118,15 +119,19 @@ class Navigator(
     /** Home tells us whether its card for the playing book is on screen (then the mini player hides). */
     val setPlayingCardVisible: (Boolean) -> Unit = {},
     val openSeries: (String) -> Unit = {},
-    /** The big player is being swiped left: its book's page slides in from the right, under it. */
+    /** The big player is being swiped right: its book's page slides in from the left, under it. */
     val revealBook: (Int) -> Unit = {},
-    /** The big player is being swiped right: its series slides in from the left, under it. */
+    /** The big player is being swiped left: its series slides in from the right, under it. */
     val revealSeries: (String) -> Unit = {},
     /** The swiped player has left the screen. */
     val playerSwipedAway: () -> Unit = {},
+    /** A sideways swipe of the big player sprang back: the page put beside it goes again. */
+    val revealCancelled: () -> Unit = {},
+    /** How far the big player is swiped sideways; the page beside it follows. */
+    val playerSide: com.ohrbit.app.ui.player.PlayerSideSwipe = com.ohrbit.app.ui.player.PlayerSideSwipe(),
     /**
-     * A page beside the player was swiped back to it: the player comes in from the left (from a
-     * book's page) or the right (from a series). A page the player was swiped away to closes.
+     * A page beside the player was swiped back to it: the player comes in from the right (from a
+     * book's page) or the left (from a series). A page the player was swiped away to closes.
      */
     val swipeBackToPlayer: (fromLeft: Boolean) -> Unit = {},
 )
@@ -140,24 +145,29 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val destination = backStack?.destination
     val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
     var playerOpen by rememberSaveable { mutableStateOf(false) }
-    // How the player arrives and leaves. From a book's page it slides in from the left (the
-    // opposite of swiping it left to get back to that page); swiped sideways it has already left
-    // the screen by the time it closes, so it just goes.
+    // How the player arrives and leaves. A book's page sits to the player's left, so from there it
+    // slides in from the right (the opposite of swiping the player right to get to that page);
+    // swiped sideways it has already left the screen by the time it closes, so it just goes.
     // -1 from the left, 1 from the right, 0 up from the bottom.
     var playerFrom by remember { mutableStateOf(0) }
     // The page the player was last swiped away to; swiping back to the player closes it.
     var revealedEntry by remember { mutableStateOf<String?>(null) }
+    // Which side of that page the player sits on: the left of a series, the right of a book's page.
+    var revealedPlayerOnLeft by remember { mutableStateOf(false) }
     var playerSwiped by remember { mutableStateOf(false) }
-    // Pages swiped in from beside the player use its spring and direction (series come from the left).
-    var revealFromLeft by remember { mutableStateOf<Boolean?>(null) }
+    // Pages put beside a swiped player appear at once (they move with the player instead).
+    var revealInstant by remember { mutableStateOf(false) }
+    // The page a sideways swipe put beside the player, if it had to open one.
+    var peekedEntry by remember { mutableStateOf<String?>(null) }
+    val playerSide = remember { com.ohrbit.app.ui.player.PlayerSideSwipe() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    // The page under a player sliding in from the left gets pushed right a little, like a drill-in.
+    // The page under a player sliding in from the side gets pushed the other way a little, like a drill-in.
     val pushed = remember { androidx.compose.animation.core.Animatable(0f) }
     fun showPlayer(fromLeft: Boolean = false, fromRight: Boolean = false) {
         if (playerOpen) return
         playerFrom = if (fromLeft) -1 else if (fromRight) 1 else 0
         playerSwiped = false
-        revealFromLeft = null
+        revealInstant = false
         playerOpen = true
         if (fromLeft || fromRight) scope.launch {
             pushed.animateTo(if (fromLeft) 0.25f else -0.25f, com.ohrbit.app.ui.player.PlayerSwipeSpring)
@@ -173,12 +183,22 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     LaunchedEffect(Unit) {
         if (!com.ohrbit.app.LocalNetwork.granted(context)) localNetworkLauncher.launch(com.ohrbit.app.LocalNetwork.PERMISSION)
     }
+    fun backToPlayer(fromLeft: Boolean = revealedPlayerOnLeft) {
+        val entry = nav.currentBackStackEntry?.id
+        showPlayer(fromLeft = fromLeft, fromRight = !fromLeft)
+        if (entry != null && entry == revealedEntry) scope.launch {
+            // Closed once the player covers it, so it's simply gone when the player leaves again.
+            kotlinx.coroutines.delay(700)
+            if (nav.currentBackStackEntry?.id == entry) nav.popBackStack()
+            revealedEntry = null
+        }
+    }
     val navigator = Navigator(
         openBook = { id -> playerOpen = false; nav.navigate(BookRoute(id)) { launchSingleTop = true } },
         openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },
         openDownloads = { nav.navigate(DownloadsRoute) { launchSingleTop = true } },
         startedListening = {
-            if (c.settings.current.openPlayerOnPlay) showPlayer(fromLeft = nav.currentDestination?.hasRoute<BookRoute>() == true)
+            if (c.settings.current.openPlayerOnPlay) showPlayer(fromRight = nav.currentDestination?.hasRoute<BookRoute>() == true)
         },
         openPlayer = { showPlayer() },
         ensureNotificationPermission = {
@@ -186,35 +206,42 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         },
-        back = { nav.popBackStack() },
+        // From a page the player was swiped away to, back returns to the player, like swiping back.
+        back = {
+            if (!playerOpen && revealedEntry != null && nav.currentBackStackEntry?.id == revealedEntry) backToPlayer()
+            else nav.popBackStack()
+        },
         signInAgain = { c.sessions.current?.let { onSignInAgain(it.baseUrl) } },
         openSeries = { name -> playerOpen = false; nav.navigate(SeriesRoute(name)) { launchSingleTop = true } },
         revealBook = { id ->
-            revealFromLeft = false
+            revealInstant = true
+            peekedEntry = null
             if (nav.currentBackStackEntry?.destination?.hasRoute<BookRoute>() != true || nav.currentBackStackEntry?.toRoute<BookRoute>()?.id != id) {
                 nav.navigate(BookRoute(id)) { launchSingleTop = true }
-                revealedEntry = nav.currentBackStackEntry?.id
+                peekedEntry = nav.currentBackStackEntry?.id
             }
         },
         revealSeries = { name ->
-            revealFromLeft = true
+            revealInstant = true
+            peekedEntry = null
             if (nav.currentBackStackEntry?.destination?.hasRoute<SeriesRoute>() != true || nav.currentBackStackEntry?.toRoute<SeriesRoute>()?.name != name) {
                 nav.navigate(SeriesRoute(name)) { launchSingleTop = true }
-                revealedEntry = nav.currentBackStackEntry?.id
+                peekedEntry = nav.currentBackStackEntry?.id
             }
         },
-        // The pages have started moving by now, so later navigation is back to the usual slides.
-        playerSwipedAway = { playerSwiped = true; playerOpen = false; revealFromLeft = null },
-        swipeBackToPlayer = { fromLeft ->
-            val entry = nav.currentBackStackEntry?.id
-            showPlayer(fromLeft = fromLeft, fromRight = !fromLeft)
-            if (entry != null && entry == revealedEntry) scope.launch {
-                // Closed once the player covers it, so it's simply gone when the player leaves again.
-                kotlinx.coroutines.delay(700)
-                if (nav.currentBackStackEntry?.id == entry) nav.popBackStack()
-                revealedEntry = null
-            }
+        revealCancelled = {
+            // Back under the player, which covers it all again.
+            if (peekedEntry != null && nav.currentBackStackEntry?.id == peekedEntry) nav.popBackStack()
+            peekedEntry = null
         },
+        // The page has arrived, so later navigation is back to the usual slides.
+        playerSwipedAway = {
+            playerSwiped = true; playerOpen = false; revealInstant = false
+            peekedEntry?.let { revealedEntry = it; revealedPlayerOnLeft = playerSide.side < 0 }; peekedEntry = null
+            playerSide.side = 0; playerSide.offset = 0f
+        },
+        playerSide = playerSide,
+        swipeBackToPlayer = { fromLeft -> backToPlayer(fromLeft) },
     )
 
     // Predictive back: the player shrinks and lifts its corners as the back gesture progresses,
@@ -236,6 +263,16 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     // Long-pressing a book anywhere opens this menu.
     var menuCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
     val menuScope = androidx.compose.runtime.rememberCoroutineScope()
+    var removeDownloadCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
+    removeDownloadCard?.let { card ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removeDownloadCard = null },
+            title = { Text("Remove download?") },
+            text = { Text("This book will no longer be available offline. Your listening progress is kept.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { c.downloads.remove(card.id); removeDownloadCard = null }) { Text("Remove") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { removeDownloadCard = null }) { Text("Cancel") } },
+        )
+    }
     // Resetting deletes listening history on the server, so it asks first.
     var resetCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
     resetCard?.let { card ->
@@ -265,6 +302,30 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
             card,
             onDismiss = { menuCard = null },
             onReset = { resetCard = it },
+            onDownload = { book ->
+                navigator.ensureNotificationPermission()
+                menuScope.launch {
+                    val manifest = c.library.manifest(book.id)
+                    val base = c.sessions.current?.baseUrl
+                    if (manifest == null || base == null) {
+                        android.widget.Toast.makeText(context, "Couldn't reach the server", android.widget.Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    // Downloads what you'll hear next first, like the book page does.
+                    val np = c.playback.state.value
+                    val from = when {
+                        book.isFinished -> 0L
+                        np?.bookId == book.id -> np.positionMs
+                        else -> c.progress.positions.value[book.id]?.globalMs ?: 0L
+                    }
+                    c.downloads.download(book.id, manifest, from) { c.api.assetUrl(base, book.id, it) }
+                }
+            },
+            onRemoveDownload = { book ->
+                val d = c.downloads.books.value[book.id]
+                // A finished download asks first; one still in progress just stops.
+                if (d?.state == com.ohrbit.app.media.BookDownload.State.Completed) removeDownloadCard = book else c.downloads.remove(book.id)
+            },
             onPlay = { book ->
                 // Skips the book page: resumes where you left off, or starts over if it's finished.
                 val np = c.playback.state.value
@@ -284,7 +345,13 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
 
     androidx.compose.runtime.CompositionLocalProvider(com.ohrbit.app.ui.common.LocalBookMenu provides { menuCard = it }) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * pushed.value }) {
+        Column(
+            Modifier.fillMaxSize().graphicsLayer {
+                // Beside a sideways-swiped player, the page moves with it; otherwise it may be pushed a little.
+                val side = playerSide.side
+                translationX = if (side != 0) playerSide.offset - side * size.width else size.width * pushed.value
+            }
+        ) {
             Box(Modifier.weight(1f)) {
                 // Tabs fade through (Material's guidance for peer destinations); drilling into a book
                 // or Settings slides along the horizontal axis, and back reverses it.
@@ -305,23 +372,23 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 NavHost(
                     nav, startDestination = HomeRoute,
                     enterTransition = {
-                        val reveal = revealFromLeft
-                        if (reveal != null) slideInHorizontally(com.ohrbit.app.ui.player.PlayerSwipeOffsetSpring) { if (reveal) -it else it }
+                        if (revealInstant) EnterTransition.None
                         else if (isDrillIn()) slideInHorizontally(slide) { it }
                         else fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.94f)
                     },
                     exitTransition = {
-                        val reveal = revealFromLeft
-                        if (reveal != null) slideOutHorizontally(com.ohrbit.app.ui.player.PlayerSwipeOffsetSpring) { if (reveal) it / 4 else -it / 4 }
+                        if (revealInstant) ExitTransition.None
                         else if (isDrillIn()) slideOutHorizontally(slide) { -it / 4 }
                         else fadeOut(motion.fastEffectsSpec())
                     },
                     popEnterTransition = {
-                        if (isDrillOut()) slideInHorizontally(slide) { -it / 4 }
+                        if (revealInstant) EnterTransition.None
+                        else if (isDrillOut()) slideInHorizontally(slide) { -it / 4 }
                         else fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.94f)
                     },
                     popExitTransition = {
-                        if (isDrillOut()) slideOutHorizontally(slide) { it }
+                        if (revealInstant) ExitTransition.None
+                        else if (isDrillOut()) slideOutHorizontally(slide) { it }
                         else fadeOut(motion.fastEffectsSpec())
                     },
                     // The back swipe scrubs the same animation as going back (instead of the default
@@ -359,6 +426,12 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 onOpenPlayer = { showPlayer() },
                 onToggle = c.playback::togglePlayPause,
             )
+        }
+
+        // The system back gesture on a page beside the player does what swiping back does. It's
+        // registered after the NavHost so it takes precedence over its pop.
+        androidx.activity.compose.BackHandler(enabled = !playerOpen && nowPlaying != null && revealedEntry != null && backStack?.id == revealedEntry) {
+            backToPlayer()
         }
 
         AnimatedVisibility(

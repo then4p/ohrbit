@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -63,10 +65,29 @@ fun BookCover(
     progress: Float? = null,
     /** Shows a checkmark badge (and no progress bar). */
     finished: Boolean = false,
+    /** A small mark in the corner when the book is downloaded; off where that's already said. */
+    downloadBadge: Boolean = true,
 ) {
     Box(modifier.clip(shape)) {
         CoverImage(bookId, title, hasCover, coverVersion, thumbnail, titleSize)
         CoverOverlays(progress, finished)
+        if (downloadBadge) DownloadedBadge(bookId, lifted = !finished && progress != null && progress > 0f)
+    }
+}
+
+/** Quiet on purpose: a small, see-through mark that's noticeable without competing with the cover. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.DownloadedBadge(bookId: Int, lifted: Boolean) {
+    val downloads by appContainer().downloads.books.collectAsStateWithLifecycle()
+    if (downloads[bookId]?.state != com.ohrbit.app.media.BookDownload.State.Completed) return
+    Box(
+        Modifier.align(Alignment.BottomEnd)
+            // Clears the progress bar along the bottom edge when there is one.
+            .padding(end = 5.dp, bottom = if (lifted) 9.dp else 5.dp)
+            .background(Color.Black.copy(alpha = 0.35f), CircleShape)
+            .padding(2.dp),
+    ) {
+        Icon(Icons.Rounded.Download, "Downloaded", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(12.dp))
     }
 }
 

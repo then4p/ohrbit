@@ -145,15 +145,18 @@ fun PlayerScreen(np: NowPlaying, onCollapse: () -> Unit, navigator: Navigator) {
     val coverColor = if (settings.coverColors) rememberCoverColor(np.bookId, hasCover, card?.coverVersion) else null
     val coverScheme = remember(coverColor) { coverColor?.let(::coverColorScheme) }
     LightSystemBarIcons(enabled = coverScheme != null)
-    // Up: the chapters. Left: this book's page. Right: its series, when it's in one.
+    // The book's page sits to the left of the player and its series to the right: swipe right
+    // for the page, left for the series (when it's in one), up for the chapters.
     var chaptersRequest by remember { mutableIntStateOf(0) }
     val series = card?.seriesName?.takeIf { it.isNotBlank() }
     PlayerSwipe(
-        onLeft = { navigator.revealBook(np.bookId) },
-        onRight = series?.let { name -> { navigator.revealSeries(name) } },
+        onLeft = series?.let { name -> { navigator.revealSeries(name) } },
+        onRight = { navigator.revealBook(np.bookId) },
         onUp = if (np.chapters.size > 1) ({ chaptersRequest++ }) else null,
         onDown = onCollapse,
+        onPeekCancelled = navigator.revealCancelled,
         onSwipedAway = navigator.playerSwipedAway,
+        sideSwipe = navigator.playerSide,
     ) {
         MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
             PlayerContent(np, card, coverMode = coverScheme != null, chaptersRequest = chaptersRequest, onCollapse = onCollapse)
@@ -287,7 +290,7 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                             BookCover(
                                 np.bookId, np.title, card?.hasCover ?: np.hasCover, card?.coverVersion,
                                 Modifier.size(side).padding(vertical = 16.dp).aspectRatio(1f).shadow(24.dp, RoundedCornerShape(28.dp), clip = false),
-                                RoundedCornerShape(28.dp), thumbnail = false, titleSize = 22.dp,
+                                RoundedCornerShape(28.dp), thumbnail = false, titleSize = 22.dp, downloadBadge = false,
                             )
                         }
 
@@ -674,7 +677,7 @@ fun MiniPlayer(np: NowPlaying, onOpen: () -> Unit, onToggle: () -> Unit, modifie
     ) {
         Column {
             Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                BookCover(np.bookId, np.title, card?.hasCover ?: np.hasCover, card?.coverVersion, Modifier.size(44.dp), RoundedCornerShape(8.dp))
+                BookCover(np.bookId, np.title, card?.hasCover ?: np.hasCover, card?.coverVersion, Modifier.size(44.dp), RoundedCornerShape(8.dp), downloadBadge = false)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(np.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

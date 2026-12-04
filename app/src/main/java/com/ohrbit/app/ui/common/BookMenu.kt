@@ -13,6 +13,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.rounded.RemoveDone
@@ -61,6 +64,8 @@ fun BookMenuSheet(
     onDismiss: () -> Unit,
     onPlay: (BookCard) -> Unit,
     onReset: (BookCard) -> Unit,
+    onDownload: (BookCard) -> Unit,
+    onRemoveDownload: (BookCard) -> Unit,
     setListened: (BookCard, Boolean) -> Unit,
 ) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -98,6 +103,24 @@ fun BookMenuSheet(
             colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
             leadingContent = { Icon(if (listened) Icons.Rounded.RemoveDone else Icons.Rounded.CheckCircle, null) },
             headlineContent = { Text(if (listened) "Mark as not listened" else "Mark as listened") },
+        )
+        val download = appContainer().downloads.books.collectAsStateWithLifecycle().value[card.id]
+        val downloading = download?.state == com.ohrbit.app.media.BookDownload.State.Queued || download?.state == com.ohrbit.app.media.BookDownload.State.Downloading
+        val downloaded = download?.state == com.ohrbit.app.media.BookDownload.State.Completed
+        ListItem(
+            modifier = Modifier.clickable { close { if (downloaded || downloading) onRemoveDownload(card) else onDownload(card) } }.padding(horizontal = 8.dp),
+            colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+            leadingContent = {
+                Icon(
+                    when {
+                        downloaded -> Icons.Rounded.Delete
+                        downloading -> Icons.Rounded.Close
+                        else -> Icons.Rounded.Download
+                    }, null,
+                )
+            },
+            headlineContent = { Text(when { downloaded -> "Remove download"; downloading -> "Cancel download"; else -> "Download" }) },
+            supportingContent = if (downloading) ({ Text("${(download!!.fraction * 100).toInt()}% downloaded") }) else null,
         )
         // Only when there's something to reset: a position, history, or a status other than unread.
         if (started || listened || card.readStatus?.status.let { it != null && it != "unread" }) {
