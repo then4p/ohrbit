@@ -112,7 +112,6 @@ fun DownloadsScreen(navigator: Navigator) {
                     leadingContent = {
                         BookCover(d.bookId, card?.displayTitle ?: "", card?.hasCover ?: false, card?.coverVersion, Modifier.size(56.dp), RoundedCornerShape(10.dp), finished = card?.isFinished == true, downloadBadge = false)
                     },
-                    headlineContent = { Text(card?.displayTitle ?: "Book ${d.bookId}", maxLines = 1) },
                     supportingContent = {
                         Column {
                             Text(
@@ -134,8 +133,7 @@ fun DownloadsScreen(navigator: Navigator) {
                     trailingContent = {
                         IconButton(onClick = { confirmRemove = d.bookId }) { Icon(Icons.Outlined.Delete, "Remove download") }
                     },
-                    tonalElevation = 0.dp,
-                )
+                ) { Text(card?.displayTitle ?: "Book ${d.bookId}", maxLines = 1) }
             }
         }
     }

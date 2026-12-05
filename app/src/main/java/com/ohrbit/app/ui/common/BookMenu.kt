@@ -68,7 +68,7 @@ fun BookMenuSheet(
     onRemoveDownload: (BookCard) -> Unit,
     setListened: (BookCard, Boolean) -> Unit,
 ) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheet = com.ohrbit.app.ui.player.rememberSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     fun close(then: () -> Unit = {}) {
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); then() }
@@ -93,17 +93,15 @@ fun BookMenuSheet(
             modifier = Modifier.clickable { close { onPlay(card) } }.padding(horizontal = 8.dp),
             colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
             leadingContent = { Icon(Icons.Rounded.PlayArrow, null) },
-            headlineContent = { Text(if (playingThis) "Open player" else "Play now") },
             supportingContent = if (playingThis) null else ({
                 Text(if (started && !listened) "Continue where you left off" else "From the beginning")
             }),
-        )
+        ) { Text(if (playingThis) "Open player" else "Play now") }
         ListItem(
             modifier = Modifier.clickable { close { setListened(card, !listened) } }.padding(horizontal = 8.dp),
             colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
             leadingContent = { Icon(if (listened) Icons.Rounded.RemoveDone else Icons.Rounded.CheckCircle, null) },
-            headlineContent = { Text(if (listened) "Mark as not listened" else "Mark as listened") },
-        )
+        ) { Text(if (listened) "Mark as not listened" else "Mark as listened") }
         val download = appContainer().downloads.books.collectAsStateWithLifecycle().value[card.id]
         val downloading = download?.state == com.ohrbit.app.media.BookDownload.State.Queued || download?.state == com.ohrbit.app.media.BookDownload.State.Downloading
         val downloaded = download?.state == com.ohrbit.app.media.BookDownload.State.Completed
@@ -119,17 +117,15 @@ fun BookMenuSheet(
                     }, null,
                 )
             },
-            headlineContent = { Text(when { downloaded -> "Remove download"; downloading -> "Cancel download"; else -> "Download" }) },
-            supportingContent = if (downloading) ({ Text("${(download!!.fraction * 100).toInt()}% downloaded") }) else null,
-        )
+            supportingContent = if (downloading) ({ Text("${(download.fraction * 100).toInt()}% downloaded") }) else null,
+        ) { Text(when { downloaded -> "Remove download"; downloading -> "Cancel download"; else -> "Download" }) }
         // Only when there's something to reset: a position, history, or a status other than unread.
         if (started || listened || card.readStatus?.status.let { it != null && it != "unread" }) {
             ListItem(
                 modifier = Modifier.clickable { close { onReset(card) } }.padding(horizontal = 8.dp),
                 colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                 leadingContent = { Icon(Icons.Rounded.RestartAlt, null) },
-                headlineContent = { Text("Reset progress") },
-            )
+            ) { Text("Reset progress") }
         }
         Spacer(Modifier.navigationBarsPadding())
     }

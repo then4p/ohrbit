@@ -47,10 +47,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryBooks
+import androidx.compose.material.icons.automirrored.rounded.LibraryBooks
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -101,7 +101,7 @@ private data class Tab(val route: Any, val label: String, val icon: ImageVector,
 
 private val tabs = listOf(
     Tab(HomeRoute, "Home", Icons.Outlined.Home, Icons.Rounded.Home),
-    Tab(LibraryRoute, "Library", Icons.Outlined.LibraryBooks, Icons.Rounded.LibraryBooks),
+    Tab(LibraryRoute, "Library", Icons.AutoMirrored.Outlined.LibraryBooks, Icons.AutoMirrored.Rounded.LibraryBooks),
 )
 
 /** Lets any screen open a book, start playback, or ask for the notification permission. */

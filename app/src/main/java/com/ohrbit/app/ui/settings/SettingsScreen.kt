@@ -110,9 +110,8 @@ fun SettingsScreen(navigator: Navigator) {
                             Text(s.displayName.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     },
-                    headlineContent = { Text(s.displayName) },
                     supportingContent = { Text(s.baseUrl.removePrefix("https://").removePrefix("http://")) },
-                )
+                ) { Text(s.displayName) }
             }
             run {
                 val scope = rememberCoroutineScope()
@@ -120,7 +119,6 @@ fun SettingsScreen(navigator: Navigator) {
                 var result by remember { mutableStateOf<String?>(null) }
                 ListItem(
                     leadingContent = { Icon(Icons.Rounded.Sync, null) },
-                    headlineContent = { Text("Sync now") },
                     // No description: the spinner shows it's working, and a short result appears for a few seconds.
                     trailingContent = {
                         if (sync == true) LoadingIndicator(Modifier.size(28.dp))
@@ -137,14 +135,13 @@ fun SettingsScreen(navigator: Navigator) {
                             result = null
                         }
                     },
-                )
+                ) { Text("Sync now") }
             }
             ListItem(
                 leadingContent = { ProviderLogo(provider, 24.dp) },
-                headlineContent = { Text("Switch server") },
                 supportingContent = { Text(provider.label) },
                 modifier = Modifier.clickable { dialog = Dialog.SwitchServer },
-            )
+            ) { Text("Switch server") }
             Item(Icons.AutoMirrored.Rounded.Logout, "Sign out", null) { dialog = Dialog.SignOut }
 
             Header("Appearance")
@@ -156,31 +153,27 @@ fun SettingsScreen(navigator: Navigator) {
             Item(Icons.Rounded.GridView, "Library layout", settings.libraryLayout.label) { dialog = Dialog.LibraryLayout }
             ListItem(
                 leadingContent = { Icon(Icons.Rounded.ViewAgenda, null) },
-                headlineContent = { Text("Group library by series") },
                 trailingContent = { Switch(checked = settings.libraryShelves, onCheckedChange = null) },
                 modifier = Modifier.clickable { c.settings.update { it.copy(libraryShelves = !it.libraryShelves) } },
-            )
+            ) { Text("Group library by series") }
             ListItem(
                 leadingContent = { Icon(Icons.Rounded.Palette, null) },
-                headlineContent = { Text("Style player from cover art") },
                 trailingContent = { Switch(checked = settings.coverColors, onCheckedChange = null) },
                 modifier = Modifier.clickable { c.settings.update { it.copy(coverColors = !it.coverColors) } },
-            )
+            ) { Text("Style player from cover art") }
 
             ListItem(
                 leadingContent = { Icon(Icons.Rounded.Waves, null) },
-                headlineContent = { Text("Wavy progress lines") },
                 trailingContent = { Switch(checked = settings.wavyLines, onCheckedChange = null) },
                 modifier = Modifier.clickable { c.settings.update { it.copy(wavyLines = !it.wavyLines) } },
-            )
+            ) { Text("Wavy progress lines") }
 
             Header("Playback")
             ListItem(
                 leadingContent = { Icon(Icons.Rounded.OpenInFull, null) },
-                headlineContent = { Text("Open player when listening") },
                 trailingContent = { Switch(checked = settings.openPlayerOnPlay, onCheckedChange = null) },
                 modifier = Modifier.clickable { c.settings.update { it.copy(openPlayerOnPlay = !it.openPlayerOnPlay) } },
-            )
+            ) { Text("Open player when listening") }
             Item(Icons.Rounded.Replay10, "Skip back", "${settings.skipBackSec} seconds") { dialog = Dialog.SkipBack }
             Item(Icons.Rounded.Forward30, "Skip forward", "${settings.skipForwardSec} seconds") { dialog = Dialog.SkipForward }
             Item(Icons.Rounded.LinearScale, "Seek bar shows", settings.seekBarScope.label) { dialog = Dialog.SeekBar }
@@ -194,14 +187,13 @@ fun SettingsScreen(navigator: Navigator) {
             Item(Icons.Rounded.SdStorage, "Read-ahead cache size", formatBytes(settings.streamCacheMb * 1024L * 1024L)) { dialog = Dialog.CacheSize }
             ListItem(
                 leadingContent = { Icon(Icons.Rounded.Wifi, null) },
-                headlineContent = { Text("Download on Wi-Fi only") },
                 trailingContent = { Switch(checked = settings.downloadOnWifiOnly, onCheckedChange = null) },
                 modifier = Modifier.clickable { c.settings.update { it.copy(downloadOnWifiOnly = !it.downloadOnWifiOnly) } },
-            )
+            ) { Text("Download on Wi-Fi only") }
             Item(Icons.Rounded.DeleteSweep, "Clear read-ahead cache", null) { dialog = Dialog.ClearCache }
 
             Header("About")
-            ListItem(headlineContent = { Text("Ohrbit") }, supportingContent = { Text("Version ${BuildConfigInfo.versionName(c)}") })
+            ListItem(supportingContent = { Text("Version ${BuildConfigInfo.versionName(c)}") }) { Text("Ohrbit") }
         }
     }
 
@@ -300,10 +292,9 @@ private fun Header(text: String) {
 private fun Item(icon: ImageVector, title: String, subtitle: String?, onClick: () -> Unit) {
     ListItem(
         leadingContent = { Icon(icon, null) },
-        headlineContent = { Text(title) },
         supportingContent = subtitle?.let { { Text(it) } },
         modifier = Modifier.clickable(onClick = onClick),
-    )
+    ) { Text(title) }
 }
 
 @Composable

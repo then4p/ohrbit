@@ -82,7 +82,10 @@ fun SpeedSheet(speed: Float, onSpeed: (Float) -> Unit, onDismiss: () -> Unit) {
                 FilledTonalIconButton(onClick = { set(value + 0.05f) }) { Icon(Icons.Rounded.Add, "Faster") }
             }
             Spacer(Modifier.height(12.dp))
-            Slider(value = value, onValueChange = { set(it) }, valueRange = 0.5f..3.0f, steps = 49)
+            val slider = androidx.compose.material3.rememberSliderState(value, steps = 49, trackRange = 0.5f..3.0f)
+            // The buttons and presets change the speed too: the slider follows them.
+            androidx.compose.runtime.LaunchedEffect(value) { slider.value = value }
+            Slider(state = slider, onValueChange = { slider.value = it; set(it) })
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 SPEED_PRESETS.forEach { p ->
@@ -121,11 +124,10 @@ fun SleepSheet(current: SleepTimer?, hasChapters: Boolean, onMinutes: (Int?) -> 
 @Composable
 private fun SheetRow(text: String, selected: Boolean, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(text) },
         trailingContent = if (selected) ({ Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary) }) else null,
         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 8.dp),
-    )
+    ) { Text(text) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -150,13 +152,6 @@ fun ChaptersSheet(np: NowPlaying, onPick: (ManifestChapter) -> Unit, onTogglePla
                         if (current) Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                         else Text("${i + 1}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
                     },
-                    headlineContent = {
-                        Text(
-                            ch.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
-                        )
-                    },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(formatClock(ch.endMs - ch.startMs), style = MaterialTheme.typography.labelMedium)
@@ -170,7 +165,13 @@ fun ChaptersSheet(np: NowPlaying, onPick: (ManifestChapter) -> Unit, onTogglePla
                     },
                     colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.clickable { onPick(ch) }.padding(horizontal = 8.dp),
-                )
+                ) {
+                        Text(
+                            ch.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
+                        )
+                    }
             }
         }
     }
@@ -191,7 +192,7 @@ val LocalSheetsInPane = androidx.compose.runtime.staticCompositionLocalOf { fals
 @Composable
 fun PlayerSheet(onDismiss: () -> Unit, skipPartiallyExpanded: Boolean, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     if (!LocalSheetsInPane.current) {
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded), content = content)
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberSheetState(skipPartiallyExpanded), content = content)
         return
     }
     val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
@@ -235,3 +236,13 @@ fun PlayerSheet(onDismiss: () -> Unit, skipPartiallyExpanded: Boolean, content: 
         }
     }
 }
+
+/** A modal sheet's state: it opens fully when [skipPartiallyExpanded], otherwise half way first. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberSheetState(skipPartiallyExpanded: Boolean): androidx.compose.material3.SheetState =
+    androidx.compose.material3.rememberBottomSheetState(
+        initialValue = androidx.compose.material3.SheetValue.Hidden,
+        enabledValues = if (skipPartiallyExpanded) setOf(androidx.compose.material3.SheetValue.Hidden, androidx.compose.material3.SheetValue.Expanded)
+        else setOf(androidx.compose.material3.SheetValue.Hidden, androidx.compose.material3.SheetValue.PartiallyExpanded, androidx.compose.material3.SheetValue.Expanded),
+    )

@@ -74,7 +74,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Forward30
 import androidx.compose.material.icons.rounded.Forward5
-import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
@@ -359,7 +359,7 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                     }
                     SleepButton(np.sleepTimer) { sheet = Sheet.Sleep }
                     IconButton(onClick = { sheet = Sheet.Chapters }, enabled = np.chapters.size > 1) {
-                        Icon(Icons.Rounded.FormatListBulleted, "Chapters")
+                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Chapters")
                     }
                 }
             }

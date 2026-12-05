@@ -130,14 +130,13 @@ class ProgressRepository(
         return when (ProgressMerge.choose(local, server)) {
             ProgressMerge.Winner.None -> null
             ProgressMerge.Winner.Local -> {
-                if (server != null && local != null && local.serverRevision != server.revision) {
+                if (local != null && local.serverRevision != server.revision) {
                     val rebased = local.copy(serverRevision = server.revision)
                     _positions.value = store.update { it + (bookId to rebased) }
                     rebased
                 } else local
             }
             ProgressMerge.Winner.Server -> {
-                server!!
                 val idx = timeline.indexOfAsset(server.assetId)
                 if (idx < 0) return local
                 val adopted = LocalPosition(
