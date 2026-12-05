@@ -134,7 +134,7 @@ import kotlinx.coroutines.delay
 private enum class Sheet { Speed, Sleep, Chapters }
 
 @Composable
-fun PlayerScreen(np: NowPlaying, onCollapse: () -> Unit, navigator: Navigator) {
+fun PlayerScreen(np: NowPlaying, onCollapse: () -> Unit, navigator: Navigator, beside: BesideStrip? = null) {
     val c = appContainer()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val card = remember(np.bookId) { c.library.cachedCard(np.bookId) }
@@ -144,11 +144,24 @@ fun PlayerScreen(np: NowPlaying, onCollapse: () -> Unit, navigator: Navigator) {
     val hasCover = card?.hasCover ?: np.hasCover
     val coverColor = if (settings.coverColors) rememberCoverColor(np.bookId, hasCover, card?.coverVersion) else null
     val coverScheme = remember(coverColor) { coverColor?.let(::coverColorScheme) }
-    LightSystemBarIcons(enabled = coverScheme != null)
+    // Only a player that fills the screen owns the system bars; beside other pages it doesn't.
+    LightSystemBarIcons(enabled = coverScheme != null && beside == null)
     // The book's page sits to the left of the player and its series to the right: swipe right
     // for the page, left for the series (when it's in one), up for the chapters.
     var chaptersRequest by remember { mutableIntStateOf(0) }
     val series = card?.seriesName?.takeIf { it.isNotBlank() }
+    if (beside != null) {
+        // On a tablet: the series comes in beside the player, and the book's page is where
+        // minimizing goes, so there's no swipe for it.
+        PaneSwipe(beside, series, onUp = if (np.chapters.size > 1) ({ chaptersRequest++ }) else null, onDown = onCollapse) {
+            MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalSheetsInPane provides true) {
+                    PlayerContent(np, card, coverMode = coverScheme != null, chaptersRequest = chaptersRequest, onCollapse = onCollapse)
+                }
+            }
+        }
+        return
+    }
     PlayerSwipe(
         onLeft = series?.let { name -> { navigator.revealSeries(name) } },
         onRight = { navigator.revealBook(np.bookId) },

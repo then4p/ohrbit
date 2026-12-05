@@ -81,12 +81,14 @@ fun Dock(
     np: NowPlaying?,
     onOpenPlayer: () -> Unit,
     onToggle: () -> Unit,
+    /** On a tablet: with no book in it, the bar shrinks around its tabs. */
+    compact: Boolean = false,
 ) {
-    if (np == null) { DockBar(tabs, selected, onSelect, null, onOpenPlayer, onToggle); return }
+    if (np == null) { DockBar(tabs, selected, onSelect, null, onOpenPlayer, onToggle, compact); return }
     val c = appContainer()
     val card = remember(np.bookId) { c.library.cachedCard(np.bookId) }
     CoverThemed(np.bookId, card?.hasCover ?: np.hasCover, card?.coverVersion) {
-        DockBar(tabs, selected, onSelect, np, onOpenPlayer, onToggle)
+        DockBar(tabs, selected, onSelect, np, onOpenPlayer, onToggle, compact)
     }
 }
 
@@ -98,19 +100,22 @@ private fun DockBar(
     np: NowPlaying?,
     onOpenPlayer: () -> Unit,
     onToggle: () -> Unit,
+    compact: Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val shrunk = compact && np == null
     Box(
         Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = RoundedCornerShape(36.dp),
             color = scheme.surfaceContainerHigh,
             contentColor = scheme.onSurface,
             shadowElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth().height(72.dp)
+            modifier = (if (shrunk) Modifier else Modifier.fillMaxWidth()).height(72.dp)
                 .then(
                     if (np == null) Modifier
                     else Modifier.pointerInput(Unit) {
@@ -124,13 +129,16 @@ private fun DockBar(
                 ),
         ) {
             Row(
-                Modifier.padding(start = 12.dp, end = 6.dp),
+                // On a tablet the bar grows and shrinks as the book joins and leaves it. The row
+                // animates, not the Surface, whose shadow a size animation would clip.
+                (if (compact) Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()) else Modifier)
+                    .padding(start = 12.dp, end = if (shrunk) 12.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 tabs.forEachIndexed { i, tab -> TabButton(tab, selected == i) { onSelect(i) } }
                 if (np == null) {
-                    Spacer(Modifier.weight(1f))
+                    if (!shrunk) Spacer(Modifier.weight(1f))
                 } else {
                     NowPlayingLabel(np, onOpenPlayer, Modifier.weight(1f))
                     PlayRing(np, onToggle, onOpenPlayer)

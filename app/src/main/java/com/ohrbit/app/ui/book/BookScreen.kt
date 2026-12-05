@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -125,7 +126,12 @@ class BookViewModel(private val c: AppContainer, private val id: Int) : ViewMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BookScreen(bookId: Int, navigator: Navigator) {
+fun BookScreen(
+    bookId: Int,
+    navigator: Navigator,
+    /** On a tablet, the page in the minimized player's place: a Player button replaces Back. */
+    showPlayer: (() -> Unit)? = null,
+) {
     val c = appContainer()
     val vm: BookViewModel = viewModel(key = "book-$bookId") { BookViewModel(c, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -152,11 +158,23 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
     val download = downloads[bookId]
 
     // The player sits to the right of the playing book's page: swiping left brings it back.
-    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = false, enabled = isCurrent, onOpen = { navigator.swipeBackToPlayer(false) }) {
+    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = false, enabled = isCurrent && !navigator.playerBeside && showPlayer == null, onOpen = { navigator.swipeBackToPlayer(false) }) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},
-            navigationIcon = { IconButton(onClick = navigator.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+            navigationIcon = {
+                if (showPlayer != null) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = showPlayer,
+                        contentPadding = PaddingValues(start = 10.dp, end = 16.dp),
+                        modifier = Modifier.padding(start = 8.dp),
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Player")
+                    }
+                } else IconButton(onClick = navigator.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+            },
             actions = { com.ohrbit.app.ui.home.AccountButton(navigator.openSettings) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
         )

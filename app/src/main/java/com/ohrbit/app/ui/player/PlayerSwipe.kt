@@ -235,3 +235,124 @@ fun SwipeToPlayer(
         }
     }
 }
+
+/**
+ * The tablet's strip of panes: the pages, the player and, after a left swipe, the playing book's
+ * series. [progress] is 0 with the player on the right and 1 with the series there and the
+ * player in the middle; it goes a little past either end while a swipe has nowhere to go.
+ * [series] is the series in its pane, if one is showing or on its way in.
+ */
+@Stable
+class BesideStrip {
+    val progress = Animatable(0f)
+    var series by androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** How far the player travels between the two positions, in pixels. Set by the layout. */
+    var travelPx = 1f
+    /** Whether there's room for a series pane at all. Set by the layout. */
+    var roomForSeries = false
+    val open get() = progress.targetValue >= 0.5f
+}
+
+/**
+ * The tablet player's gestures, in its pane beside the pages. Sideways it moves [strip]: left
+ * brings in [series] (when the book is in one) and moves the player to the middle, right takes
+ * it back. Like a pager, a flick or a drag past a short way commits; otherwise it springs back.
+ * Up and down are the phone's: up for the chapters, down (following the finger) to minimize.
+ * The player lifts into a card while it's on its way.
+ */
+@Composable
+fun PaneSwipe(
+    strip: BesideStrip,
+    series: String?,
+    onUp: (() -> Unit)?,
+    onDown: () -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val y = remember { Animatable(0f) }
+    val up by rememberUpdatedState(onUp)
+    val down by rememberUpdatedState(onDown)
+    val name by rememberUpdatedState(series)
+
+    Box(
+        Modifier.fillMaxSize().pointerInput(strip) {
+            val tracker = VelocityTracker()
+            var horizontal: Boolean? = null
+            var wasOpen = false
+            var dx = 0f
+            var dy = 0f
+            fun canMove() = wasOpen || (name != null && strip.roomForSeries)
+            fun settle(target: Float, velocity: Float) {
+                scope.launch {
+                    strip.progress.animateTo(target, PlayerSwipeSpring, initialVelocity = velocity)
+                    if (target == 0f) strip.series = null
+                }
+            }
+            detectDragGestures(
+                onDragStart = { horizontal = null; wasOpen = strip.open; dx = 0f; dy = 0f; tracker.resetTracking() },
+                onDragCancel = { settle(if (wasOpen) 1f else 0f, 0f); scope.launch { y.animateTo(0f, PlayerSwipeSpring) } },
+                onDragEnd = {
+                    val v = tracker.calculateVelocity()
+                    if (horizontal == true) {
+                        val p = strip.progress.value
+                        val target = if (!wasOpen) {
+                            if (canMove() && p > 0f && (v.x < -SwipeFlick || (p > 0.12f && v.x < SwipeFlick))) 1f else 0f
+                        } else {
+                            if (p < 1f && (v.x > SwipeFlick || (p < 0.88f && v.x > -SwipeFlick))) 0f else 1f
+                        }
+                        if ((target == 1f) != wasOpen) haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                        settle(target, -v.x / strip.travelPx)
+                    } else {
+                        val h = size.height.toFloat()
+                        val upAction = up
+                        when {
+                            dy > 0 && (dy > h * 0.18f || v.y > 1500f) -> { down(); scope.launch { y.snapTo(0f) } }
+                            dy < 0 && upAction != null && (dy < -h * 0.06f || v.y < -1200f) -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                                upAction(); scope.launch { y.animateTo(0f, PlayerSwipeSpring) }
+                            }
+                            else -> scope.launch { y.animateTo(0f, PlayerSwipeSpring) }
+                        }
+                    }
+                },
+            ) { change, drag ->
+                change.consume()
+                tracker.addPosition(change.uptimeMillis, change.position)
+                if (horizontal == null) horizontal = abs(drag.x) > abs(drag.y)
+                if (horizontal == true) {
+                    dx += drag.x
+                    val raw = (if (wasOpen) 1f else 0f) - dx / strip.travelPx
+                    // The series' pane is put in place as soon as the swipe heads for it.
+                    if (!wasOpen && canMove() && raw > 0f && strip.series == null) strip.series = name
+                    // Full travel between the two places; a little give past either end.
+                    val p = when {
+                        !canMove() -> raw * 0.15f
+                        raw < 0f -> raw * 0.15f
+                        raw > 1f -> 1f + (raw - 1f) * 0.15f
+                        else -> raw
+                    }
+                    scope.launch { strip.progress.snapTo(p) }
+                } else {
+                    dy += drag.y
+                    scope.launch { y.snapTo(if (dy > 0) dy else dy * if (up != null) 0.3f else 0.08f) }
+                }
+            }
+        }
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                translationY = y.value
+                val p = strip.progress.value
+                // Lifted most halfway between the two places, flat at either.
+                val sideways = if (p in 0f..1f) 1f - abs(p * 2f - 1f) else (if (p < 0f) -p else p - 1f) * 2f
+                val lift = (sideways + (y.value.coerceAtLeast(0f) / size.height) * 2f).coerceIn(0f, 1f)
+                val scale = 1f - 0.06f * lift
+                scaleX = scale; scaleY = scale
+                shape = RoundedCornerShape(32.dp * lift)
+                clip = lift > 0f
+            },
+            content = content,
+        )
+    }
+}

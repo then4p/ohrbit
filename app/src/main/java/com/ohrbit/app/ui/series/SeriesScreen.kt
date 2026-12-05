@@ -85,7 +85,7 @@ fun SeriesScreen(name: String, navigator: Navigator) {
     val authors = state.books.flatMap { it.authors }.distinct().joinToString(", ")
 
     // The series sits to the right of the player, so swiping right goes back to it.
-    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = true, enabled = nowPlaying != null, onOpen = { navigator.swipeBackToPlayer(true) }) {
+    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = true, enabled = nowPlaying != null && !navigator.playerBeside, onOpen = { navigator.swipeBackToPlayer(true) }) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},

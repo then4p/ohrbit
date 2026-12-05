@@ -134,6 +134,8 @@ class Navigator(
      * book's page) or the left (from a series). A page the player was swiped away to closes.
      */
     val swipeBackToPlayer: (fromLeft: Boolean) -> Unit = {},
+    /** The player is in its own pane beside this page (tablet), never off to its side. */
+    val playerBeside: Boolean = false,
 )
 
 @Composable
@@ -163,7 +165,21 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // The page under a player sliding in from the side gets pushed the other way a little, like a drill-in.
     val pushed = remember { androidx.compose.animation.core.Animatable(0f) }
+    // Tablets in landscape keep the player open in a pane of its own beside the pages.
+    val wide = isTabletLayout()
+    var besideOpen by rememberSaveable { mutableStateOf(true) }
+    val strip = remember { com.ohrbit.app.ui.player.BesideStrip() }
+    // A newly loaded book starts with its player open.
+    LaunchedEffect(nowPlaying == null) { if (nowPlaying == null) besideOpen = true }
+    fun closeSeries() {
+        if (strip.series == null) return
+        scope.launch {
+            strip.progress.animateTo(0f, com.ohrbit.app.ui.player.PlayerSwipeSpring)
+            strip.series = null
+        }
+    }
     fun showPlayer(fromLeft: Boolean = false, fromRight: Boolean = false) {
+        if (wide) { besideOpen = true; return }
         if (playerOpen) return
         playerFrom = if (fromLeft) -1 else if (fromRight) 1 else 0
         playerSwiped = false
@@ -193,7 +209,12 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
             revealedEntry = null
         }
     }
-    val navigator = Navigator(
+    fun ensureNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val phoneNavigator = Navigator(
         openBook = { id -> playerOpen = false; nav.navigate(BookRoute(id)) { launchSingleTop = true } },
         openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },
         openDownloads = { nav.navigate(DownloadsRoute) { launchSingleTop = true } },
@@ -201,11 +222,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
             if (c.settings.current.openPlayerOnPlay) showPlayer(fromRight = nav.currentDestination?.hasRoute<BookRoute>() == true)
         },
         openPlayer = { showPlayer() },
-        ensureNotificationPermission = {
-            if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        },
+        ensureNotificationPermission = ::ensureNotifications,
         // From a page the player was swiped away to, back returns to the player, like swiping back.
         back = {
             if (!playerOpen && revealedEntry != null && nav.currentBackStackEntry?.id == revealedEntry) backToPlayer()
@@ -243,15 +260,46 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
         playerSide = playerSide,
         swipeBackToPlayer = { fromLeft -> backToPlayer(fromLeft) },
     )
+    // On a tablet nothing opens over the player: pages open beside it, and the series swipe
+    // goes back when another page is opened.
+    val tabletNavigator = Navigator(
+        openBook = { id -> closeSeries(); nav.navigate(BookRoute(id)) { launchSingleTop = true } },
+        openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } },
+        openDownloads = { nav.navigate(DownloadsRoute) { launchSingleTop = true } },
+        startedListening = { if (c.settings.current.openPlayerOnPlay) besideOpen = true },
+        openPlayer = { besideOpen = true },
+        ensureNotificationPermission = ::ensureNotifications,
+        back = { nav.popBackStack() },
+        signInAgain = { c.sessions.current?.let { onSignInAgain(it.baseUrl) } },
+        openSeries = { name -> closeSeries(); nav.navigate(SeriesRoute(name)) { launchSingleTop = true } },
+        playerBeside = true,
+    )
+    // The series swiped in beside the player: back, or swiping toward the player, returns to it.
+    val seriesNavigator = Navigator(
+        openBook = tabletNavigator.openBook,
+        openSettings = tabletNavigator.openSettings,
+        openDownloads = tabletNavigator.openDownloads,
+        startedListening = tabletNavigator.startedListening,
+        openPlayer = tabletNavigator.openPlayer,
+        ensureNotificationPermission = ::ensureNotifications,
+        back = { closeSeries() },
+        signInAgain = tabletNavigator.signInAgain,
+        openSeries = tabletNavigator.openSeries,
+        swipeBackToPlayer = { closeSeries() },
+    )
+    val navigator = if (wide) tabletNavigator else phoneNavigator
+    fun minimize() { besideOpen = false; closeSeries() }
 
     // Predictive back: the player shrinks and lifts its corners as the back gesture progresses,
     // previewing the screen underneath, then closes if the gesture is committed.
     var backProgress by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playerOpen) { if (playerOpen) backProgress = 0f }
-    PredictiveBackHandler(enabled = playerOpen) { events ->
+    LaunchedEffect(playerOpen, besideOpen) { backProgress = 0f }
+    // On a tablet, back first goes back through the pages (their handler is registered later, so
+    // it comes first) and then minimizes the player.
+    PredictiveBackHandler(enabled = if (wide) besideOpen && nowPlaying != null && strip.series == null else playerOpen) { events ->
         try {
             events.collect { backProgress = it.progress }
-            playerOpen = false
+            if (wide) minimize() else playerOpen = false
         } catch (e: kotlinx.coroutines.CancellationException) {
             backProgress = 0f
             throw e
@@ -343,16 +391,8 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
         }
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(com.ohrbit.app.ui.common.LocalBookMenu provides { menuCard = it }) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        Column(
-            Modifier.fillMaxSize().graphicsLayer {
-                // Beside a sideways-swiped player, the page moves with it; otherwise it may be pushed a little.
-                val side = playerSide.side
-                translationX = if (side != 0) playerSide.offset - side * size.width else size.width * pushed.value
-            }
-        ) {
-            Box(Modifier.weight(1f)) {
+    // The pages, with their transitions: the same back stack on a phone and in a tablet's pane.
+    val pages: @Composable () -> Unit = {
                 // Tabs fade through (Material's guidance for peer destinations); drilling into a book
                 // or Settings slides along the horizontal axis, and back reverses it.
                 fun NavDestination.isDetail() = hasRoute<BookRoute>() || hasRoute<SeriesRoute>() || hasRoute<SettingsRoute>() || hasRoute<DownloadsRoute>()
@@ -409,19 +449,68 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                     composable<BookRoute> { entry -> Page { BookScreen(entry.toRoute<BookRoute>().id, navigator) } }
                     composable<SeriesRoute> { entry -> Page { SeriesScreen(entry.toRoute<SeriesRoute>().name, navigator) } }
                 }
+    }
+    val dockTabs = tabs.map { DockTab(it.label, it.icon, it.selectedIcon) }
+    val selectedTab = tabs.indexOfFirst { tab -> destination?.hasRoute(tab.route::class) == true }.takeIf { it >= 0 }
+    fun selectTab(i: Int) = nav.navigate(tabs[i].route) {
+        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(com.ohrbit.app.ui.common.LocalBookMenu provides { menuCard = it }) {
+    if (wide) {
+        TabletPanes(
+            strip = strip,
+            hasBook = nowPlaying != null,
+            playerOpen = besideOpen && nowPlaying != null,
+            back = back,
+            pages = {
+                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                    Box(Modifier.weight(1f)) { pages() }
+                    // Only Home and Library have the tabs. The playing book joins them while
+                    // the player is minimized; otherwise it's in view beside them already.
+                    AnimatedVisibility(
+                        visible = selectedTab != null,
+                        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+                        exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+                    ) {
+                        Dock(
+                            tabs = dockTabs, selected = selectedTab, onSelect = ::selectTab,
+                            np = if (besideOpen) null else nowPlaying,
+                            onOpenPlayer = { showPlayer() },
+                            onToggle = c.playback::togglePlayPause,
+                            compact = true,
+                        )
+                    }
+                }
+            },
+            player = { nowPlaying?.let { PlayerScreen(it, onCollapse = ::minimize, navigator = navigator, beside = strip) } },
+            bookPage = {
+                nowPlaying?.let { np ->
+                    androidx.compose.runtime.key(np.bookId) { BookScreen(np.bookId, navigator, showPlayer = { besideOpen = true }) }
+                }
+            },
+            series = { name -> SeriesScreen(name, seriesNavigator) },
+        )
+        // Registered after the pages, so back closes the series before it goes back a page.
+        BackHandler(enabled = strip.series != null) { closeSeries() }
+    } else
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        Column(
+            Modifier.fillMaxSize().graphicsLayer {
+                // Beside a sideways-swiped player, the page moves with it; otherwise it may be pushed a little.
+                val side = playerSide.side
+                translationX = if (side != 0) playerSide.offset - side * size.width else size.width * pushed.value
             }
+        ) {
+            Box(Modifier.weight(1f)) { pages() }
             // One floating bar on every page: the tabs, plus the playing book's play button. It
             // replaces both the navigation bar and the mini player.
             Dock(
-                tabs = tabs.map { DockTab(it.label, it.icon, it.selectedIcon) },
-                selected = tabs.indexOfFirst { tab -> destination?.hasRoute(tab.route::class) == true }.takeIf { it >= 0 },
-                onSelect = { i ->
-                    nav.navigate(tabs[i].route) {
-                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                },
+                tabs = dockTabs,
+                selected = selectedTab,
+                onSelect = ::selectTab,
                 np = nowPlaying,
                 onOpenPlayer = { showPlayer() },
                 onToggle = c.playback::togglePlayPause,
