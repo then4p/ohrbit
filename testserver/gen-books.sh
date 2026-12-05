@@ -115,6 +115,61 @@ epub "$D/Letters from the Lighthouse.epub" "Letters from the Lighthouse" "Rosali
 D="$OUT/Katherine Johnson/A Book Without Sound"; mkdir -p "$D"
 epub "$D/A Book Without Sound.epub" "A Book Without Sound" "Katherine Johnson" "Silence" "More Silence"
 
+# Series: The Orbit of Echoes (#1) and The Paper Planetarium (#2) belong to "The Orbit Cycle", so
+# the series pages and the player's series swipe have something to show. Every server reads it from
+# somewhere else, so it goes in all of them; each step is skipped once done, books made earlier included.
+#   Audiobookshelf: metadata.opf next to the book.  BookOrbit: show/episode_sort in the M4B, and the
+#   EPUB's OPF for a book it files under its EPUB.  Grimmory: grouping and track in the M4B.
+series() {  # series <book dir> <series name> <position>
+  local dir=$1 name=$2 n=$3 f
+  if [ ! -f "$dir/metadata.opf" ]; then
+    echo "Adding series to: $(basename "$dir")"
+    cat > "$dir/metadata.opf" <<OPF
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:identifier id="id">urn:ohrbit-test:$(basename "$dir" | tr ' ' -)</dc:identifier>
+    <dc:title>$(basename "$dir")</dc:title>
+    <dc:creator opf:role="aut">$(basename "$(dirname "$dir")")</dc:creator>
+    <dc:language>en</dc:language>
+    <meta name="calibre:series" content="$name"/>
+    <meta name="calibre:series_index" content="$n"/>
+  </metadata>
+</package>
+OPF
+  fi
+  for f in "$dir"/*.m4b; do
+    [ -f "$f" ] || continue
+    ffprobe -v error -show_entries format_tags=show -of csv=p=0 "$f" | grep -q . && continue
+    # Plain iTunes atoms (no use_metadata_tags, which would hide them from Grimmory's tag reader).
+    ffmpeg -loglevel error -y -i "$f" -map 0 -map_metadata 0 -map_chapters 0 -c copy \
+      -metadata grouping="$name" -metadata show="$name" -metadata episode_sort="$n" -metadata track="$n" \
+      -movflags +faststart -f mp4 "$TMP/series.m4b" && mv "$TMP/series.m4b" "$f"
+  done
+  for f in "$dir"/*.epub; do
+    [ -f "$f" ] || continue
+    python3 -I - "$f" "$name" "$n" <<'PY'
+import sys, zipfile, html, os
+path, name, n = sys.argv[1:]
+with zipfile.ZipFile(path) as z:
+    files = [(i, z.read(i.filename)) for i in z.infolist()]
+opf = next(i for i, (info, _) in enumerate(files) if info.filename.endswith(".opf"))
+text = files[opf][1].decode()
+if "calibre:series" in text: sys.exit()
+meta = ('<meta name="calibre:series" content="%s"/><meta name="calibre:series_index" content="%s"/>'
+        '<meta property="belongs-to-collection" id="series">%s</meta>'
+        '<meta refines="#series" property="collection-type">series</meta>'
+        '<meta refines="#series" property="group-position">%s</meta>' % (html.escape(name), n, html.escape(name), n))
+files[opf] = (files[opf][0], text.replace("</metadata>", meta + "</metadata>").encode())
+with zipfile.ZipFile(path + ".tmp", "w") as z:
+    for info, data in files: z.writestr(info, data)
+os.replace(path + ".tmp", path)
+PY
+  done
+}
+series "$OUT/Ada Lovelace/The Orbit of Echoes" "The Orbit Cycle" 1
+series "$OUT/Hedy Lamarr/The Paper Planetarium" "The Orbit Cycle" 2
+
 # Cover art (cover.jpg next to the audio), in distinct colours to exercise the cover-themed player.
 cover() {  # cover <book dir> <c0> <c1>
   [ -f "$1/cover.jpg" ] && return

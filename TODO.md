@@ -1,3 +1,2 @@
-- add test books that belong to a series
 - check if play and sleep timer buttons are 100% centered (minor version fix)
 - README.md and Github Pages (dont go public but ubilt the pages and readme for review)
