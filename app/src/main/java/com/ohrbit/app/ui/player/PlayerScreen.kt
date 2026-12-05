@@ -353,13 +353,21 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                 Controls(np, settings.skipBackSec, settings.skipForwardSec)
 
                 Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { sheet = Sheet.Speed }) {
-                        Text("%s×".format(trimSpeed(np.speed)), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                // Three equal cells, each button centred in its own: the sleep timer stays exactly under
+                // the play button however wide the speed label or its own countdown gets.
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { sheet = Sheet.Speed }) {
+                            Text("%s×".format(trimSpeed(np.speed)), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                    SleepButton(np.sleepTimer) { sheet = Sheet.Sleep }
-                    IconButton(onClick = { sheet = Sheet.Chapters }, enabled = np.chapters.size > 1) {
-                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Chapters")
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        SleepButton(np.sleepTimer) { sheet = Sheet.Sleep }
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        IconButton(onClick = { sheet = Sheet.Chapters }, enabled = np.chapters.size > 1) {
+                            Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Chapters")
+                        }
                     }
                 }
             }
