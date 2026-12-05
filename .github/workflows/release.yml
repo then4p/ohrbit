@@ -1,0 +1,65 @@
+# On every version tag (v1.2.3): run the unit tests, build a signed release APK and publish it
+# as a GitHub release. The emulator server tests need the local test servers and aren't run here.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # SHA-256 of the signing certificate; a release signed with any other key can't update installed copies.
+      SIGNING_CERT_SHA256: 0d30a61a3736cd6548bb102854ffb4cc7f07769f896724d06ba2af8146993033
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the app version
+        run: |
+          VERSION=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match versionName $VERSION"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build the release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OHRBIT_KEYSTORE_BASE64 }}
+          OHRBIT_KEYSTORE_PASSWORD: ${{ secrets.OHRBIT_KEYSTORE_PASSWORD }}
+          OHRBIT_KEY_ALIAS: ${{ secrets.OHRBIT_KEY_ALIAS }}
+          OHRBIT_KEY_PASSWORD: ${{ secrets.OHRBIT_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::The OHRBIT_KEYSTORE_BASE64 secret is missing"; exit 1; }
+          export OHRBIT_KEYSTORE="$RUNNER_TEMP/ohrbit.keystore"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$OHRBIT_KEYSTORE"
+          ./gradlew assembleRelease
+          rm -f "$OHRBIT_KEYSTORE"
+
+      - name: Check the signature
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          [ "$CERT" = "$SIGNING_CERT_SHA256" ] || { echo "::error::APK is signed with $CERT, expected $SIGNING_CERT_SHA256"; exit 1; }
+          cp "$APK" "ohrbit-$VERSION.apk"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "ohrbit-$VERSION.apk" --title "Ohrbit $VERSION" --generate-notes --verify-tag

@@ -20,8 +20,21 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release builds are signed with the key in OHRBIT_KEYSTORE (CI gets it from a GitHub secret);
+    // without it they fall back to the local debug key, the same one CI uses.
+    val keystore = System.getenv("OHRBIT_KEYSTORE")?.takeIf { it.isNotBlank() }?.let(::file)
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = keystore
+            storePassword = System.getenv("OHRBIT_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("OHRBIT_KEY_ALIAS")
+            keyPassword = System.getenv("OHRBIT_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             // Shrink and optimise everything, not just AndroidX/Kotlin: Guava (via Media3), OkHttp,
             // Coil and the app itself were otherwise shipped whole.
             isMinifyEnabled = true
