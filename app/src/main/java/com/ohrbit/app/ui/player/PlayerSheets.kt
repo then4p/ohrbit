@@ -6,6 +6,15 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,7 +69,7 @@ fun SpeedSheet(speed: Float, onSpeed: (Float) -> Unit, onDismiss: () -> Unit) {
         value = ((v * 20).roundToInt() / 20f).coerceIn(0.5f, 3.0f)
         onSpeed(value)
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    PlayerSheet(onDismiss, skipPartiallyExpanded = true) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
             Text("Playback speed", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(20.dp))
@@ -92,7 +101,7 @@ fun SpeedSheet(speed: Float, onSpeed: (Float) -> Unit, onDismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SleepSheet(current: SleepTimer?, hasChapters: Boolean, onMinutes: (Int?) -> Unit, onEndOfChapter: () -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    PlayerSheet(onDismiss, skipPartiallyExpanded = false) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text("Sleep timer", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             Text(
@@ -131,7 +140,7 @@ fun ChaptersSheet(np: NowPlaying, onPick: (ManifestChapter) -> Unit, onTogglePla
         val itemH = info.visibleItemsInfo.firstOrNull()?.size ?: 0
         list.scrollBy(-((info.viewportSize.height - itemH) / 2f))
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    PlayerSheet(onDismiss, skipPartiallyExpanded = true) {
         Text("Chapters", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
             itemsIndexed(np.chapters, key = { _, ch -> ch.id }) { i, ch ->
@@ -162,6 +171,66 @@ fun ChaptersSheet(np: NowPlaying, onPick: (ManifestChapter) -> Unit, onTogglePla
                     colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.clickable { onPick(ch) }.padding(horizontal = 8.dp),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Whether the player's sheets open inside the player's own pane (on a tablet, where the player
+ * shares the screen with other pages) instead of over the whole window.
+ */
+val LocalSheetsInPane = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/**
+ * A sheet of the player: Material's modal bottom sheet, or on a tablet the same sheet drawn
+ * inside the player's pane over a scrim, so the pages beside the player stay in view and usable.
+ * Tapping the scrim, dragging the handle down or going back closes it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerSheet(onDismiss: () -> Unit, skipPartiallyExpanded: Boolean, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    if (!LocalSheetsInPane.current) {
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded), content = content)
+        return
+    }
+    val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    androidx.activity.compose.BackHandler { dismiss() }
+    val shown = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
+    val motion = MaterialTheme.motionScheme
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        androidx.compose.animation.AnimatedVisibility(shown, enter = androidx.compose.animation.fadeIn(motion.defaultEffectsSpec())) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.fillMaxSize().background(androidx.compose.material3.BottomSheetDefaults.ScrimColor)
+                    .clickable(interactionSource = null, indication = null, onClickLabel = "Close", onClick = { dismiss() })
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            shown,
+            enter = androidx.compose.animation.slideInVertically(motion.defaultSpatialSpec()) { it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            var drag by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.material3.BottomSheetDefaults.ExpandedShape,
+                color = androidx.compose.material3.BottomSheetDefaults.ContainerColor,
+                tonalElevation = androidx.compose.material3.BottomSheetDefaults.Elevation,
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.85f).wrapContentHeight(Alignment.Bottom)
+                    .graphicsLayer { translationY = drag },
+            ) {
+                Column(Modifier.windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)) {
+                    // The handle: dragging it down far enough closes the sheet.
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.fillMaxWidth().height(36.dp).pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = { if (drag > 80.dp.toPx()) dismiss() else drag = 0f },
+                                onDragCancel = { drag = 0f },
+                            ) { _, dy -> drag = (drag + dy).coerceAtLeast(0f) }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { androidx.compose.material3.BottomSheetDefaults.DragHandle() }
+                    content()
+                }
             }
         }
     }
