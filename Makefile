@@ -15,12 +15,20 @@
 #   make grimmory-down  stop Grimmory (data is kept); server-down stops it too
 #   make grimmory-reset stop and delete all Grimmory data (books are kept)
 #   make grimmory-logs  follow the Grimmory log
+#   make emulator-up    start the emulator if none is running (headless when there's no display) and wait for boot
+#   make emulator-down  shut the emulator down
+#   make screenshot     save a screenshot of the emulator to screenshots/<time>.png (or SHOT=path.png)
 #   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
 #                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
 # Audiobookshelf and Grimmory work the same way (emulator addresses 10.0.2.2:13378 and 10.0.2.2:6060).
+# emulator-up also maps localhost:3000, :13378 and :6060 inside the emulator to the test servers, whatever
+# host ports local.mk picks, so the app's default ports always reach them there.
 # Then sign in from Ohrbit with the address below (emulator: 10.0.2.2:3000, phone: this PC's LAN IP).
+
+# Per-machine overrides, such as host ports that are taken here (PORT, ABS_PORT, GRIMMORY_PORT). Not committed.
+-include local.mk
 
 TS          := testserver
 PORT        ?= 3000
@@ -38,13 +46,21 @@ LAN_IP      := $(or $(shell ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<N
 # they run on an emulator only, never on a connected phone.
 AVD         ?= $(shell $(EMULATOR) -list-avds 2>/dev/null | head -1)
 SDK         ?= $(firstword $(wildcard $(HOME)/Library/Android/sdk $(HOME)/Android/Sdk))
-# The build needs JDK 25 (gradle/gradle-daemon-jvm.properties); Homebrew's openjdk@25 is used when JAVA_HOME isn't set.
-JAVA_HOME   ?= $(firstword $(wildcard /opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home))
+# The build needs JDK 25 (gradle/gradle-daemon-jvm.properties); when JAVA_HOME isn't set, Homebrew's openjdk@25
+# (macOS) or ~/.local/share/jdk/current (Linux) is used.
+JAVA_HOME   ?= $(firstword $(wildcard /opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home $(HOME)/.local/share/jdk/current))
+# Without a display (SSH, agents) the emulator runs without a window; screenshots still work over adb.
+# It renders in the guest: with emulator 37.3 the host software renderers (swiftshader/swangle) crash
+# SurfaceFlinger and system_server on API 37 images ("hasReadColorBufferDma"), so headless runs use an API 36 AVD.
+HEADLESS    ?= $(if $(DISPLAY)$(WAYLAND_DISPLAY)$(filter Darwin,$(shell uname -s)),,1)
+EMULATOR_FLAGS ?= -no-snapshot-save -no-boot-anim $(if $(HEADLESS),-no-window -no-audio -gpu guest)
+SHOT        ?= screenshots/$(shell date +%Y%m%d-%H%M%S).png
+SERIAL_CMD  = $(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'
 EMULATOR    := $(SDK)/emulator/emulator
 ADB         := $(SDK)/platform-tools/adb
 SERVER_TESTS ?= com.ohrbit.app.ResetProgressServerTest
 
-.PHONY: help books server-up server-down server-reset server-logs scan test-server abs-up abs-down abs-reset abs-logs abs-scan grimmory-up grimmory-down grimmory-reset grimmory-logs grimmory-scan
+.PHONY: help books server-up server-down server-reset server-logs scan test-server abs-up abs-down abs-reset abs-logs abs-scan grimmory-up grimmory-down grimmory-reset grimmory-logs grimmory-scan emulator-up emulator-down screenshot
 help:
 	@sed -n 's/^#   //p' Makefile
 
@@ -133,21 +149,34 @@ grimmory-reset:
 	docker run --rm --entrypoint sh -v "$(CURDIR)/$(TS)/grimmory/data:/d" lscr.io/linuxserver/mariadb:11.4.8 -c 'rm -rf /d/*'
 	rm -r -f $(TS)/grimmory/data
 
-test-server:
-	@curl -sf -m 3 http://localhost:$(PORT)/api/v1/auth/setup-status >/dev/null || { echo "Test server isn't running: make server-up" >&2; exit 1; }
-	@SERIAL=$$($(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'); \
+emulator-up:
+	@SERIAL=$$($(SERIAL_CMD)); \
 	if [ -z "$$SERIAL" ]; then \
-	  [ -n "$(AVD)" ] || { echo "No emulator (AVD) found; create one in Android Studio's Device Manager" >&2; exit 1; }; \
+	  [ -n "$(AVD)" ] || { echo "No emulator (AVD) found; create one in Android Studio's Device Manager or with avdmanager" >&2; exit 1; }; \
 	  echo "Starting emulator $(AVD)"; \
-	  nohup $(EMULATOR) -avd "$(AVD)" -no-snapshot-save -no-boot-anim >/dev/null 2>&1 & \
-	  for _ in $$(seq 60); do sleep 2; SERIAL=$$($(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'); [ -n "$$SERIAL" ] && break; done; \
+	  nohup $(EMULATOR) -avd "$(AVD)" $(EMULATOR_FLAGS) >/dev/null 2>&1 & \
+	  for _ in $$(seq 60); do sleep 2; SERIAL=$$($(SERIAL_CMD)); [ -n "$$SERIAL" ] && break; done; \
 	  [ -n "$$SERIAL" ] || { echo "Emulator didn't start" >&2; exit 1; }; \
 	fi; \
 	echo "Waiting for $$SERIAL to boot"; \
 	until [ "$$($(ADB) -s $$SERIAL shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done; \
-	for P in $(PORT) $(ABS_PORT) $(GRIMMORY_PORT); do $(ADB) -s $$SERIAL reverse tcp:$$P tcp:$$P >/dev/null; done; \
+	$(ADB) -s $$SERIAL reverse tcp:3000 tcp:$(PORT) >/dev/null; \
+	$(ADB) -s $$SERIAL reverse tcp:13378 tcp:$(ABS_PORT) >/dev/null; \
+	$(ADB) -s $$SERIAL reverse tcp:6060 tcp:$(GRIMMORY_PORT) >/dev/null; \
+	echo "$$SERIAL is ready"
+
+emulator-down:
+	@SERIAL=$$($(SERIAL_CMD)); [ -z "$$SERIAL" ] || $(ADB) -s $$SERIAL emu kill
+
+screenshot:
+	@SERIAL=$$($(SERIAL_CMD)); [ -n "$$SERIAL" ] || { echo "No emulator running: make emulator-up" >&2; exit 1; }; \
+	mkdir -p $(dir $(SHOT)) && $(ADB) -s $$SERIAL exec-out screencap -p > $(SHOT) && echo "Saved $(SHOT)"
+
+test-server: emulator-up
+	@curl -sf -m 3 http://localhost:$(PORT)/api/v1/auth/setup-status >/dev/null || { echo "Test server isn't running: make server-up" >&2; exit 1; }
+	@SERIAL=$$($(SERIAL_CMD)); \
 	ANDROID_SERIAL=$$SERIAL ANDROID_HOME="$(SDK)" $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") ./gradlew :app:connectedDebugAndroidTest \
 	  -Pandroid.testInstrumentationRunnerArguments.class=$(SERVER_TESTS) \
-	  -Pandroid.testInstrumentationRunnerArguments.ohrbitServer=http://localhost:$(PORT) \
+	  -Pandroid.testInstrumentationRunnerArguments.ohrbitServer=http://localhost:3000 \
 	  -Pandroid.testInstrumentationRunnerArguments.ohrbitUser=$(ADMIN_USER) \
 	  -Pandroid.testInstrumentationRunnerArguments.ohrbitPassword=$(ADMIN_PASS)

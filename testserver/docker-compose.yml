@@ -4,7 +4,7 @@ name: orbit-testserver
 
 services:
   app:
-    container_name: bookorbit-app
+    container_name: ohrbit-bookorbit-app
     image: ${APP_IMAGE:-ghcr.io/bookorbit/bookorbit:latest}
     # Never restart on its own (reboot, docker restart): the server runs only between
     # `make server-up` and `make server-down`.
@@ -39,11 +39,11 @@ services:
       - /tmp
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
-    security_opt:
-      - no-new-privileges:true
+    # No `no-new-privileges`: with snap-packaged Docker it stops docker-init from starting
+    # ("exec /sbin/docker-init: operation not permitted").
 
   postgres:
-    container_name: bookorbit-db
+    container_name: ohrbit-bookorbit-db
     image: pgvector/pgvector:pg18
     restart: "no"
     # Give Postgres time to shut down cleanly on `make server-down`.
