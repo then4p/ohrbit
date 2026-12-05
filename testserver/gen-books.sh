@@ -57,6 +57,64 @@ if [ ! -f "$F" ]; then
     -c:a libopus -b:a 32k "$F"
 fi
 
+# epub <file> <title> <author> <chapter titles...>: a minimal valid EPUB 3, one short page per chapter.
+epub() {
+  [ -f "$1" ] && return
+  echo "Generating EPUB: $2"
+  python3 -I - "$@" <<'PY'
+import sys, zipfile, html
+out, title, author, *chapters = sys.argv[1:]
+e = html.escape
+page = lambda t, body: ('<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" '
+    'xmlns:epub="http://www.idpf.org/2007/ops"><head><title>%s</title></head><body>%s</body></html>' % (e(t), body))
+with zipfile.ZipFile(out, "w") as z:
+    z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)  # must come first, uncompressed
+    z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" '
+        'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" '
+        'media-type="application/oebps-package+xml"/></rootfiles></container>', compress_type=zipfile.ZIP_DEFLATED)
+    items = "".join('<item id="c%d" href="c%d.xhtml" media-type="application/xhtml+xml"/>' % (i, i) for i in range(len(chapters)))
+    spine = "".join('<itemref idref="c%d"/>' % i for i in range(len(chapters)))
+    z.writestr("OEBPS/content.opf", '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" '
+        'version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="id">urn:ohrbit-test:%s</dc:identifier><dc:title>%s</dc:title><dc:creator>%s</dc:creator>'
+        '<dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>'
+        '<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>%s</manifest>'
+        '<spine>%s</spine></package>' % (e(title.replace(" ", "-")), e(title), e(author), items, spine),
+        compress_type=zipfile.ZIP_DEFLATED)
+    toc = "".join('<li><a href="c%d.xhtml">%s</a></li>' % (i, e(t)) for i, t in enumerate(chapters))
+    z.writestr("OEBPS/nav.xhtml", page(title, '<nav epub:type="toc"><ol>%s</ol></nav>' % toc), compress_type=zipfile.ZIP_DEFLATED)
+    for i, t in enumerate(chapters):
+        z.writestr("OEBPS/c%d.xhtml" % i, page(t, "<h1>%s</h1><p>A page of %s, generated for testing.</p>" % (e(t), e(title))),
+            compress_type=zipfile.ZIP_DEFLATED)
+PY
+}
+
+# 5. M4B with the same book as an EPUB next to it (the read-along shape): Grimmory makes one of the two
+#    the book's main file and the other an alternative format; either way it is an audiobook.
+D="$OUT/Hedy Lamarr/The Paper Planetarium"; F="$D/The Paper Planetarium.m4b"
+if [ ! -f "$F" ]; then
+  mkdir -p "$D"; echo "Generating: The Paper Planetarium (M4B, 2 chapters, with EPUB)"
+  printf 'Chapter 1: Folding\nChapter 2: Unfolding\n' |
+    metadata "The Paper Planetarium" "Hedy Lamarr" "Narrator Nova" 150000 > "$TMP/m5.txt"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=392:duration=300" -i "$TMP/m5.txt" \
+    -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a aac -b:a 32k -movflags +faststart -f mp4 "$F"
+fi
+epub "$D/The Paper Planetarium.epub" "The Paper Planetarium" "Hedy Lamarr" "Chapter 1: Folding" "Chapter 2: Unfolding"
+
+# 6. A single MP3 without chapters, with an EPUB next to it.
+D="$OUT/Rosalind Franklin/Letters from the Lighthouse"; F="$D/Letters from the Lighthouse.mp3"
+if [ ! -f "$F" ]; then
+  mkdir -p "$D"; echo "Generating: Letters from the Lighthouse (single MP3, with EPUB)"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=494:duration=240" -af volume=0.3 -ac 1 \
+    -metadata title="Letters from the Lighthouse" -metadata artist="Rosalind Franklin" \
+    -metadata album="Letters from the Lighthouse" -metadata genre=Audiobook -c:a libmp3lame -b:a 48k "$F"
+fi
+epub "$D/Letters from the Lighthouse.epub" "Letters from the Lighthouse" "Rosalind Franklin" "Letter 1" "Letter 2" "Letter 3"
+
+# 7. An EPUB with no audio at all: an ebook, which Ohrbit must not list.
+D="$OUT/Katherine Johnson/A Book Without Sound"; mkdir -p "$D"
+epub "$D/A Book Without Sound.epub" "A Book Without Sound" "Katherine Johnson" "Silence" "More Silence"
+
 # Cover art (cover.jpg next to the audio), in distinct colours to exercise the cover-themed player.
 cover() {  # cover <book dir> <c0> <c1>
   [ -f "$1/cover.jpg" ] && return
@@ -66,6 +124,7 @@ cover() {  # cover <book dir> <c0> <c1>
 }
 cover "$OUT/Ada Lovelace/The Orbit of Echoes" 0x0b3d91 0x1fa2ff
 cover "$OUT/Mary Shelley/A Hundred Small Hours" 0x7a1f3d 0xf2a65a
+cover "$OUT/Hedy Lamarr/The Paper Planetarium" 0x1d5c4a 0x9be7c4
 # Signals in the Fog deliberately has no cover, to keep testing the generated fallback.
 
 echo "Test books are in $OUT"
