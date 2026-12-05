@@ -157,6 +157,7 @@ fun BookScreen(bookId: Int, navigator: Navigator) {
         TopAppBar(
             title = {},
             navigationIcon = { IconButton(onClick = navigator.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+            actions = { com.ohrbit.app.ui.home.AccountButton(navigator.openSettings) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
         )
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {

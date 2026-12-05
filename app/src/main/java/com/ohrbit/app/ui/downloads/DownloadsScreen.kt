@@ -71,6 +71,7 @@ fun DownloadsScreen(navigator: Navigator) {
                 Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, "Back")
             }
             Text("Downloads", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            AccountButton(navigator.openSettings)
         }
         val list = downloads.values.sortedWith(compareBy<BookDownload> { it.state == BookDownload.State.Completed }.thenBy { c.library.cachedCard(it.bookId)?.displayTitle })
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {

@@ -99,6 +99,8 @@ fun SettingsScreen(navigator: Navigator) {
             navigationIcon = {
                 IconButton(onClick = navigator.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
             },
+            // The same avatar as every other screen, for its sync and connection badge.
+            actions = { com.ohrbit.app.ui.home.AccountButton(navigator.openSettings) },
         )
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             session?.let { s ->
