@@ -168,6 +168,13 @@ class PlaybackCoordinator(
         saveNow()
         readAhead.stop()
         ticker?.cancel()
+        preloadJob?.cancel()
+        loadJob?.cancel()
+        resumeJob?.cancel()
+        cacheAheadJob?.cancel()
+        pausedSeekPushJob?.cancel()
+        cachedAheadMs = 0L
+        fullyOffline = false
         exo?.removeListener(listener)
         exo = null
         loaded = null
@@ -189,10 +196,28 @@ class PlaybackCoordinator(
 
     fun play(bookId: Int, fromGlobalMs: Long? = null) {
         userStartedPlayback = true
-        scope.launch { load(bookId, fromGlobalMs, autoPlay = true) }
+        preloadJob?.cancel()
+        resumeJob?.cancel()
+        pausedSeekPushJob?.cancel()
+        loadJob?.cancel()
+        loadJob = scope.launch { load(bookId, fromGlobalMs, autoPlay = true) }
     }
 
     private var preloadJob: Job? = null
+    private var loadJob: Job? = null
+    private var resumeJob: Job? = null
+    private var cacheAheadJob: Job? = null
+    private var pausedSeekPushJob: Job? = null
+    private var programmaticSeek = false
+
+    private inline fun withProgrammaticSeek(block: () -> Unit) {
+        programmaticSeek = true
+        try {
+            block()
+        } finally {
+            programmaticSeek = false
+        }
+    }
 
     /** False until the user plays something in this process; until then no media notification is shown. */
     @Volatile var userStartedPlayback = false
@@ -224,22 +249,74 @@ class PlaybackCoordinator(
             pendingSeekMs = null
             return
         }
-        if (p.isPlaying || p.playWhenReady && p.playbackState == Player.STATE_BUFFERING) {
+        if (resumeJob?.isActive == true) {
+            resumeJob?.cancel()
+            _state.value = current.copy(waitingForNetwork = false)
+            p.pause()
+            return
+        }
+        if (p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)) {
+            resumeJob?.cancel()
+            _state.value = current.copy(waitingForNetwork = false)
             p.pause()
         } else {
-            if (p.playbackState == Player.STATE_ENDED) seekToGlobal(0)
-            if (p.playbackState == Player.STATE_IDLE) p.prepare()
-            p.play()
+            resumePlayback()
         }
     }
 
-    fun pause() = exo?.pause()
+    /**
+     * Resumes playback (or prepares from IDLE), checking the server for a newer cross-device
+     * position when online and paused. Used by both [togglePlayPause] and [BookPlayer.play].
+     */
+    internal fun resumePlayback(): Boolean {
+        val p = exo ?: return false
+        userStartedPlayback = true
+        _state.value?.let { current ->
+            if (current.waitingForNetwork || current.error != null) {
+                _state.value = current.copy(waitingForNetwork = false, error = null)
+            }
+        }
+        if (p.playbackState == Player.STATE_ENDED) {
+            seekToGlobal(0)
+            p.play()
+            return true
+        }
+        val l = loaded
+        if (l != null && connectivity.state.value.online && !p.isPlaying && !p.playWhenReady) {
+            if (resumeJob?.isActive == true) return true
+            resumeJob = scope.launch {
+                val resolved = progress.resolveStart(l.bookId, l.timeline, timeoutMs = 800)
+                if (loaded?.bookId != l.bookId || exo !== p) return@launch
+                if (resolved != null && kotlin.math.abs(resolved.globalMs - globalPosition()) > RESUME_SEEK_TOLERANCE_MS && !p.isPlaying) {
+                    seekToGlobal(resolved.globalMs, programmatic = true)
+                }
+                if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) p.prepare()
+                p.play()
+            }
+        } else {
+            if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) p.prepare()
+            p.play()
+        }
+        return true
+    }
 
-    fun seekToGlobal(globalMs: Long) {
+    fun pause() {
+        resumeJob?.cancel()
+        _state.value = _state.value?.copy(waitingForNetwork = false)
+        exo?.pause()
+    }
+
+    fun seekToGlobal(globalMs: Long) = seekToGlobal(globalMs, programmatic = false)
+
+    private fun seekToGlobal(globalMs: Long, programmatic: Boolean) {
         val l = loaded ?: run { pendingSeek(globalMs); return }
         val p = exo ?: return
         val (idx, pos) = l.timeline.toLocal(globalMs.coerceIn(0, l.timeline.totalMs))
-        p.seekTo(idx, pos)
+        if (programmatic) {
+            withProgrammaticSeek { p.seekTo(idx, pos) }
+        } else {
+            p.seekTo(idx, pos)
+        }
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         update()
     }
@@ -306,6 +383,13 @@ class PlaybackCoordinator(
      */
     fun unload(bookId: Int) {
         if (loaded?.bookId != bookId && _state.value?.bookId != bookId) return
+        preloadJob?.cancel()
+        loadJob?.cancel()
+        resumeJob?.cancel()
+        cacheAheadJob?.cancel()
+        pausedSeekPushJob?.cancel()
+        cachedAheadMs = 0L
+        fullyOffline = false
         loaded = null // first, so the pause below doesn't save a position
         exo?.stop()
         exo?.clearMediaItems()
@@ -345,6 +429,13 @@ class PlaybackCoordinator(
     }
 
     private fun stop() {
+        preloadJob?.cancel()
+        loadJob?.cancel()
+        resumeJob?.cancel()
+        cacheAheadJob?.cancel()
+        pausedSeekPushJob?.cancel()
+        cachedAheadMs = 0L
+        fullyOffline = false
         exo?.stop()
         exo?.clearMediaItems()
         readAhead.stop()
@@ -393,7 +484,12 @@ class PlaybackCoordinator(
         }
         val player = ensurePlayer()
         if (loaded != null && loaded?.bookId != bookId) saveNow()
-        loaded = Loaded(bookId, timeline)
+        cacheAheadJob?.cancel()
+        pausedSeekPushJob?.cancel()
+        cachedAheadMs = 0L
+        fullyOffline = false
+        val newLoaded = Loaded(bookId, timeline)
+        loaded = newLoaded
         prefs.edit { putInt(KEY_LAST_BOOK, bookId) }
 
         withContext(Dispatchers.IO) { caches.rememberLengths(timeline.assets) }
@@ -402,10 +498,10 @@ class PlaybackCoordinator(
         player.prepare()
         if (autoPlay) player.play()
         _state.value = _state.value?.copy(isLoading = false, error = null, waitingForNetwork = false)
-        update()
+        update(computeCache = false)
         // A paused preload (app just opened) doesn't fetch anything; the ticker tops up once playing.
         lastReadAhead = 0
-        if (autoPlay) maybeTopUp()
+        refreshCacheAhead(newLoaded, player, topUp = autoPlay, force = true)
     }
 
     private fun mediaItems(baseUrl: String, bookId: Int, timeline: BookTimeline): List<MediaItem> {
@@ -450,15 +546,16 @@ class PlaybackCoordinator(
         if (_state.value == null) _state.value = snapshot(bookId, timeline, global, playing = false, buffering = false)
     }
 
-    /** Items for the system "resume" button, built from what's on disk so it works offline. */
+    /** Items for the system "resume" button, adopting newer server progress when online. */
     suspend fun resumptionItems(): MediaSession.MediaItemsWithStartPosition? {
         val bookId = prefs.getInt(KEY_LAST_BOOK, -1).takeIf { it > 0 } ?: return null
         val baseUrl = signedIn?.baseUrl ?: return null
         val manifest = library.cachedManifest(bookId) ?: return null
         val timeline = BookTimeline(manifest)
-        val local = progress.local(bookId)
-        val idx = local?.let { timeline.indexOfAsset(it.assetId) }?.takeIf { it >= 0 } ?: 0
-        val pos = if (local != null && idx >= 0) local.positionMs else 0L
+        val start = progress.resolveStart(bookId, timeline)
+        val finished = start != null && start.fraction >= 0.995
+        val idx = if (finished) 0 else start?.let { timeline.indexOfAsset(it.assetId) }?.takeIf { it >= 0 } ?: 0
+        val pos = if (!finished && start != null && idx >= 0) start.positionMs else 0L
         loaded = Loaded(bookId, timeline)
         withContext(Dispatchers.IO) { caches.rememberLengths(timeline.assets) }
         return MediaSession.MediaItemsWithStartPosition(mediaItems(baseUrl, bookId, timeline), idx, pos)
@@ -475,6 +572,7 @@ class PlaybackCoordinator(
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                pausedSeekPushJob?.cancel()
                 val l = loaded
                 val p = exo
                 if (l != null && p != null) {
@@ -499,10 +597,30 @@ class PlaybackCoordinator(
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 val l = loaded ?: return
-                scope.launch { progress.record(l.bookId, l.timeline, newPosition.mediaItemIndex, newPosition.positionMs) }
+                if (!programmaticSeek) {
+                    val repo = progress
+                    val playing = exo?.isPlaying == true
+                    val bookId = l.bookId
+                    val timeline = l.timeline
+                    val idx = newPosition.mediaItemIndex
+                    val pos = newPosition.positionMs
+                    scope.launch { repo.record(bookId, timeline, idx, pos) }
+                    if (!playing) {
+                        pausedSeekPushJob?.cancel()
+                        pausedSeekPushJob = scope.launch {
+                            delay(PAUSED_SEEK_PUSH_DEBOUNCE_MS)
+                            repo.pushOrSchedule(bookId)
+                        }
+                    }
+                }
                 readAhead.stop()
                 lastReadAhead = 0
-                if (exo?.playWhenReady == true) maybeTopUp() // paused: the ticker tops up once playing
+                val p = exo
+                if (p != null) {
+                    update(computeCache = false)
+                    refreshCacheAhead(l, p, topUp = p.playWhenReady, force = true)
+                    return
+                }
             }
             update()
         }
@@ -538,32 +656,55 @@ class PlaybackCoordinator(
             val isLoaded = l?.bookId == id
             if (isLoaded && exo?.isPlaying == true) continue // this phone is the newest source
             val manifest = library.cachedManifest(id) ?: continue
-            val before = progress.local(id)
             val after = progress.resolveStart(id, BookTimeline(manifest), timeoutMs = 10_000)
             // The paused book in the player moved on elsewhere: move the player along with it.
-            if (isLoaded && after != null && after.globalMs != before?.globalMs && exo?.isPlaying != true) seekToGlobal(after.globalMs)
+            if (isLoaded && after != null && kotlin.math.abs(after.globalMs - globalPosition()) > RESUME_SEEK_TOLERANCE_MS && exo?.isPlaying != true) {
+                seekToGlobal(after.globalMs, programmatic = true)
+            }
         }
         return true
     }
 
     /** The player can't read what it needs and is retrying: show it instead of buffering with no explanation. */
     fun onStreamLoadFailing() {
-        val current = _state.value ?: return
-        if (current.bookId != loaded?.bookId || current.waitingForNetwork) return
-        _state.value = current.copy(waitingForNetwork = true)
+        scope.launch {
+            if (exo?.playWhenReady != true) return@launch
+            val current = _state.value ?: return@launch
+            if (current.bookId != loaded?.bookId || current.waitingForNetwork) return@launch
+            _state.value = current.copy(waitingForNetwork = true)
+        }
     }
 
-    private fun onNetworkBack() {
-        if (_state.value?.waitingForNetwork == true) retryAfterNetworkError()
-        if (exo?.isPlaying == true) { lastReadAhead = 0; maybeTopUp() }
+    internal fun onNetworkBack() {
+        val p = exo
+        if (p != null && p.mediaItemCount > 0) {
+            if (_state.value?.waitingForNetwork == true && p.playbackState == Player.STATE_IDLE) {
+                retryAfterNetworkError()
+            } else if (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING) {
+                kickBufferingLoad(p)
+            }
+        }
+        if (p?.isPlaying == true) { lastReadAhead = 0; maybeTopUp() }
         scope.launch { progress.pushAll() }
     }
 
     private fun retryAfterNetworkError() {
         val p = exo ?: return
+        if (_state.value?.waitingForNetwork != true) return
         if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) {
             p.prepare()
             p.play()
+        }
+    }
+
+    /** Restarts a stalled buffering load immediately instead of waiting on an offline retry backoff. */
+    private fun kickBufferingLoad(p: ExoPlayer) {
+        val idx = p.currentMediaItemIndex
+        val pos = p.currentPosition.coerceAtLeast(0)
+        withProgrammaticSeek {
+            p.stop()
+            p.seekTo(idx, pos)
+            p.prepare()
         }
     }
 
@@ -573,10 +714,8 @@ class PlaybackCoordinator(
      */
     private fun maybeTopUp() {
         val l = loaded ?: return
-        val p = exo ?: return
         val now = SystemClock.elapsedRealtime()
         if (readAhead.active.value || !connectivity.state.value.online) return
-        computeCacheAhead(l, p)
         if (fullyOffline) return
         val remaining = l.timeline.totalMs - globalPosition()
         val policy = readAhead.policy()
@@ -599,6 +738,9 @@ class PlaybackCoordinator(
 
     private fun startTicker() {
         ticker?.cancel()
+        val startedAt = SystemClock.elapsedRealtime()
+        lastRecord = startedAt
+        lastPush = startedAt
         ticker = scope.launch {
             var n = 0
             while (isActive) {
@@ -606,24 +748,27 @@ class PlaybackCoordinator(
                 val l = loaded
                 val p = exo
                 if (l != null && p != null) {
-                    if (now - lastRecord > 10_000) {
-                        lastRecord = now
+                    val shouldRecord = now - lastRecord > 10_000
+                    val shouldPush = now - lastPush > 60_000
+                    if (shouldRecord || shouldPush) {
+                        val repo = progress
                         val idx = p.currentMediaItemIndex
                         val pos = p.currentPosition
-                        launch { progress.record(l.bookId, l.timeline, idx, pos) }
+                        if (shouldRecord) lastRecord = now
+                        if (shouldPush) lastPush = now
+                        launch {
+                            if (shouldRecord) repo.record(l.bookId, l.timeline, idx, pos)
+                            if (shouldPush) repo.pushOrSchedule(l.bookId)
+                        }
                     }
                     if (listening.isOpen && now - lastCheckpoint > ListeningTracker.CHECKPOINT_MS) {
                         lastCheckpoint = now
                         saveSession(listening.checkpoint(percentOf(l, p)))
                     }
-                    if (now - lastPush > 60_000) {
-                        lastPush = now
-                        launch { progress.pushOrSchedule(l.bookId) }
-                    }
-                    if (p.isPlaying && n % 4 == 0) maybeTopUp()
+                    if (n % 4 == 0) refreshCacheAhead(l, p, topUp = p.isPlaying)
                     checkSleepTimer(l, p, now)
                 }
-                update(computeCache = n % 4 == 0)
+                update(computeCache = false)
                 n++
                 delay(500)
             }
@@ -660,7 +805,7 @@ class PlaybackCoordinator(
         val p = exo ?: return
         if (_state.value?.bookId != l.bookId && _state.value != null && _state.value?.isLoading == true) return
         val global = globalPosition()
-        if (computeCache) computeCacheAhead(l, p)
+        if (computeCache) refreshCacheAhead(l, p, topUp = false)
         val prev = _state.value
         _state.value = snapshot(l.bookId, l.timeline, global, p.isPlaying, p.playbackState == Player.STATE_BUFFERING && p.playWhenReady).copy(
             speed = settings.current.speed,
@@ -676,30 +821,46 @@ class PlaybackCoordinator(
         )
     }
 
-    private fun computeCacheAhead(l: Loaded, p: ExoPlayer) {
+    private fun refreshCacheAhead(l: Loaded, p: ExoPlayer, topUp: Boolean, force: Boolean = false) {
+        if (force) cacheAheadJob?.cancel()
+        else if (cacheAheadJob?.isActive == true) return
+        val startIdx = p.currentMediaItemIndex
+        val startPosMs = p.currentPosition.coerceAtLeast(0)
+        val cache = caches
         val t = l.timeline
-        var idx = p.currentMediaItemIndex
-        var ahead = 0L
-        var posMs = p.currentPosition.coerceAtLeast(0)
-        var all = true
-        while (idx < t.assets.size) {
-            val asset = t.assets[idx]
-            val size = asset.sizeBytes ?: break
-            val dur = t.durations[idx]
-            if (dur <= 0 || size <= 0) break
-            val startByte = (posMs.toDouble() / dur * size).toLong().coerceIn(0, size)
-            val bytes = caches.contiguousCached(asset, startByte)
-            val ms = (bytes.toDouble() / size * dur).toLong()
-            ahead += ms
-            if (startByte + bytes < size) { all = false; break }
-            idx++; posMs = 0
+        cacheAheadJob = scope.launch {
+            val (ahead, offline) = withContext(Dispatchers.IO) {
+                var idx = startIdx
+                var acc = 0L
+                var posMs = startPosMs
+                var all = true
+                while (idx < t.assets.size) {
+                    val asset = t.assets[idx]
+                    val size = asset.sizeBytes ?: break
+                    val dur = t.durations[idx]
+                    if (dur <= 0 || size <= 0) break
+                    val startByte = (posMs.toDouble() / dur * size).toLong().coerceIn(0, size)
+                    val bytes = cache.contiguousCached(asset, startByte)
+                    val ms = (bytes.toDouble() / size * dur).toLong()
+                    acc += ms
+                    if (startByte + bytes < size) { all = false; break }
+                    idx++; posMs = 0
+                }
+                acc to (all && t.assets.all { cache.isDownloaded(it) })
+            }
+            if (loaded?.bookId != l.bookId || exo !== p) return@launch
+            cachedAheadMs = ahead
+            fullyOffline = offline
+            // Streaming needs a Wi-Fi lock so the radio doesn't doze mid-book with the screen off; a
+            // downloaded book never touches the network, so it keeps the CPU awake and lets Wi-Fi sleep.
+            val mode = if (fullyOffline) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
+            if (mode != wakeMode) { wakeMode = mode; p.setWakeMode(mode) }
+            val current = _state.value
+            if (current != null && current.bookId == l.bookId && (current.cachedAheadMs != ahead || current.fullyOffline != offline)) {
+                _state.value = current.copy(cachedAheadMs = ahead, fullyOffline = offline)
+            }
+            if (topUp && p.playWhenReady) maybeTopUp()
         }
-        cachedAheadMs = ahead
-        fullyOffline = all && t.assets.all { caches.isDownloaded(it) }
-        // Streaming needs a Wi-Fi lock so the radio doesn't doze mid-book with the screen off; a
-        // downloaded book never touches the network, so it keeps the CPU awake and lets Wi-Fi sleep.
-        val mode = if (fullyOffline) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
-        if (mode != wakeMode) { wakeMode = mode; p.setWakeMode(mode) }
     }
 
     private var wakeMode = C.WAKE_MODE_NETWORK
@@ -729,5 +890,7 @@ class PlaybackCoordinator(
     private companion object {
         const val KEY_LAST_BOOK = "last_book"
         const val FADE_MS = 10_000L
+        const val RESUME_SEEK_TOLERANCE_MS = 1_000L
+        const val PAUSED_SEEK_PUSH_DEBOUNCE_MS = 2_000L
     }
 }

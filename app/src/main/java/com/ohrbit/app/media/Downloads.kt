@@ -74,9 +74,15 @@ class DownloadTracker(
         requirements = requirementsFor(wifiOnly)
     }
 
+    private data class PartSnapshot(val bytesDownloaded: Long, val bytesTotal: Long)
+
     private val _books = MutableStateFlow<Map<Int, BookDownload>>(emptyMap())
     val books: StateFlow<Map<Int, BookDownload>> = _books.asStateFlow()
+    private val downloadIdsByBook = java.util.concurrent.ConcurrentHashMap<Int, Set<String>>()
+    @Volatile private var partsByBook: Map<Int, Map<String, PartSnapshot>> = emptyMap()
     private var ticker: Job? = null
+    private var refreshJob: Job? = null
+    private var refreshPending = false
     // Books whose read-ahead copy has already been cleared since the app started.
     private val pruned = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
 
@@ -117,21 +123,36 @@ class DownloadTracker(
      */
     fun download(bookId: Int, manifest: AudiobookManifest, fromGlobalMs: Long, assetUrl: (String) -> String) {
         val title = manifest.book.title
+        val addedIds = mutableListOf<String>()
         for (part in DownloadPlan.parts(BookTimeline(manifest), fromGlobalMs)) {
             val a = part.asset
-            val builder = DownloadRequest.Builder(downloadId(bookId, a.assetId) + part.suffix, assetUrl(a.assetId).toUri())
+            val id = downloadId(bookId, a.assetId) + part.suffix
+            addedIds += id
+            val builder = DownloadRequest.Builder(id, assetUrl(a.assetId).toUri())
                 .setCustomCacheKey(a.cacheKey)
                 .setData(DownloadMeta(title, part.length ?: a.sizeBytes).encode())
             if (part.length != null) builder.setByteRange(part.offset, part.length)
             DownloadService.sendAddDownload(context, service, builder.build(), false)
         }
+        if (addedIds.isNotEmpty()) {
+            downloadIdsByBook.merge(bookId, addedIds.toSet()) { old, new -> old + new }
+        }
     }
 
     fun remove(bookId: Int) {
-        _books.value[bookId] ?: return
+        if (_books.value[bookId] == null && !downloadIdsByBook.containsKey(bookId)) return
         pruned.remove(bookId)
-        val ids = allDownloads().filter { bookIdOf(it.request.id) == bookId }.map { it.request.id }
-        for (id in ids) DownloadService.sendRemoveDownload(context, service, id, false)
+        val cachedIds = downloadIdsByBook.remove(bookId)
+        if (!cachedIds.isNullOrEmpty()) {
+            for (id in cachedIds) DownloadService.sendRemoveDownload(context, service, id, false)
+            return
+        }
+        scope.launch {
+            val ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                allDownloads().filter { bookIdOf(it.request.id) == bookId }.map { it.request.id }
+            }
+            for (id in ids) DownloadService.sendRemoveDownload(context, service, id, false)
+        }
     }
 
     /**
@@ -150,38 +171,98 @@ class DownloadTracker(
     }
 
     fun refresh() {
-        val grouped = allDownloads().groupBy { bookIdOf(it.request.id) }
-        val notMet = manager.notMetRequirements
-        _books.value = grouped.mapNotNull { (bookId, downloads) ->
-            if (bookId == null) return@mapNotNull null
-            // Sizes come from the manifest, so queued files count towards the total from the start
-            // and progress is for the whole book, not just the file currently downloading.
-            val total = downloads.sumOf { d -> DownloadMeta.decode(d.request.data).bytes ?: d.contentLength.coerceAtLeast(0L) }
-            val done = downloads.sumOf { it.bytesDownloaded }
-            val state = when {
-                downloads.all { it.state == Download.STATE_COMPLETED } -> BookDownload.State.Completed
-                downloads.any { it.state == Download.STATE_FAILED } -> BookDownload.State.Failed
-                downloads.any { it.state == Download.STATE_DOWNLOADING } -> BookDownload.State.Downloading
-                else -> BookDownload.State.Queued
-            }
-            bookId to BookDownload(bookId, state, done, total, waitingForWifi = notMet and Requirements.NETWORK_UNMETERED != 0 && state != BookDownload.State.Completed)
-        }.toMap()
-        pruneReadAhead(grouped)
-        // Progress isn't pushed by DownloadManager; poll while a file is downloading. Queued files
-        // (waiting their turn, or for Wi-Fi) don't change until the manager reports it, which
-        // refreshes anyway, so they're not polled for hours.
-        val inFlight = _books.value.values.any { it.state == BookDownload.State.Downloading }
-        if (inFlight && ticker?.isActive != true) {
-            ticker = scope.launch {
-                while (isActive) { delay(700); refresh() }
-            }
-        } else if (!inFlight) {
-            ticker?.cancel(); ticker = null
+        if (refreshJob?.isActive == true) {
+            refreshPending = true
+            return
+        }
+        refreshJob = scope.launch {
+            do {
+                refreshPending = false
+                val grouped = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    allDownloads().groupBy { bookIdOf(it.request.id) }
+                }
+                val latestIds = grouped.mapNotNull { (bookId, downloads) ->
+                    bookId?.let { it to downloads.map { d -> d.request.id }.toSet() }
+                }.toMap()
+                downloadIdsByBook.keys.retainAll(latestIds.keys)
+                downloadIdsByBook.putAll(latestIds)
+                partsByBook = grouped.mapNotNull { (bookId, downloads) ->
+                    bookId?.let {
+                        it to downloads.associate { d ->
+                            val partTotal = DownloadMeta.decode(d.request.data).bytes ?: d.contentLength.coerceAtLeast(0L)
+                            d.request.id to PartSnapshot(d.bytesDownloaded, partTotal)
+                        }
+                    }
+                }.toMap()
+                val notMet = manager.notMetRequirements
+                _books.value = grouped.mapNotNull { (bookId, downloads) ->
+                    if (bookId == null) return@mapNotNull null
+                    // Sizes come from the manifest, so queued files count towards the total from the start
+                    // and progress is for the whole book, not just the file currently downloading.
+                    val total = downloads.sumOf { d -> DownloadMeta.decode(d.request.data).bytes ?: d.contentLength.coerceAtLeast(0L) }
+                    val done = downloads.sumOf { it.bytesDownloaded }
+                    val state = when {
+                        downloads.all { it.state == Download.STATE_COMPLETED } -> BookDownload.State.Completed
+                        downloads.any { it.state == Download.STATE_FAILED } -> BookDownload.State.Failed
+                        downloads.any { it.state == Download.STATE_DOWNLOADING } -> BookDownload.State.Downloading
+                        else -> BookDownload.State.Queued
+                    }
+                    bookId to BookDownload(bookId, state, done, total, waitingForWifi = notMet and Requirements.NETWORK_UNMETERED != 0 && state != BookDownload.State.Completed)
+                }.toMap()
+                pruneReadAhead(grouped)
+                // Progress isn't pushed by DownloadManager; poll while a file is downloading. Queued files
+                // (waiting their turn, or for Wi-Fi) don't change until the manager reports it, which
+                // refreshes anyway, so they're not polled for hours.
+                val inFlight = _books.value.values.any { it.state == BookDownload.State.Downloading }
+                if (inFlight && ticker?.isActive != true) {
+                    ticker = scope.launch {
+                        while (isActive) { delay(700); refresh() }
+                    }
+                } else if (!inFlight) {
+                    ticker?.cancel(); ticker = null
+                }
+            } while (refreshPending)
         }
     }
 
     private fun allDownloads(): List<Download> = buildList {
         manager.downloadIndex.getDownloads().use { cursor -> while (cursor.moveToNext()) add(cursor.download) }
+    }
+
+    /**
+     * Whole-book progress for the books currently downloading, combining completed parts from the
+     * last [refresh] with live [Download.getBytesDownloaded] from [activeDownloads] so the
+     * foreground notification is never a tick behind while async [refresh] runs.
+     */
+    internal fun liveTotals(activeDownloads: List<Download>): Pair<Long, Long> {
+        val activeByBook = activeDownloads.groupBy { bookIdOf(it.request.id) }
+        val snapshot = partsByBook
+        var done = 0L
+        var total = 0L
+        for ((bookId, liveList) in activeByBook) {
+            if (bookId == null) continue
+            val knownParts = snapshot[bookId]
+            val liveById = liveList.associateBy { it.request.id }
+            if (knownParts != null) {
+                for ((id, part) in knownParts) {
+                    val live = liveById[id]
+                    done += live?.bytesDownloaded ?: part.bytesDownloaded
+                    total += part.bytesTotal
+                }
+                for ((id, live) in liveById) {
+                    if (id !in knownParts) {
+                        done += live.bytesDownloaded
+                        total += DownloadMeta.decode(live.request.data).bytes ?: live.contentLength.coerceAtLeast(0L)
+                    }
+                }
+            } else {
+                for (live in liveList) {
+                    done += live.bytesDownloaded
+                    total += DownloadMeta.decode(live.request.data).bytes ?: live.contentLength.coerceAtLeast(0L)
+                }
+            }
+        }
+        return done to total
     }
 
     fun totalDownloadedBytes(): Long = allDownloads().sumOf { it.bytesDownloaded }
@@ -216,14 +297,12 @@ abstract class ProviderDownloadService(
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
         )
-        // Whole-book totals (including parts already finished, which aren't in [downloads]).
+        // Whole-book totals (including parts already finished, which aren't in [downloads]),
+        // merged with live bytesDownloaded from [downloads] so the notification isn't a tick stale.
         val tracker = tracker
         tracker.refresh()
-        val activeIds = downloads.mapNotNull { DownloadTracker.bookIdOf(it.request.id) }.toSet()
-        val books = tracker.books.value.values.filter { it.bookId in activeIds }
+        val (done, total) = tracker.liveTotals(downloads)
         val titles = downloads.map { DownloadMeta.decode(it.request.data).title }.filter { it.isNotBlank() }.distinct()
-        val done = books.sumOf { it.bytesDownloaded }
-        val total = books.sumOf { it.bytesTotal }
         val title = when {
             titles.size == 1 -> titles.first()
             titles.size > 1 -> "Downloading ${titles.size} books"

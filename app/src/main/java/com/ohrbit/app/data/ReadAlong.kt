@@ -344,14 +344,14 @@ class ReadAlongRepository(
      * separate record in another library. EPUBs the server has checked and found plain are skipped,
      * so a plain ebook next to the read-along is never picked.
      */
-    private suspend fun candidates(bookId: Int): List<Pair<Int, BookDetailFile>> {
-        val detail = runCatching { library.detail(bookId) }.getOrNull() ?: return emptyList()
+    private suspend fun candidates(bookId: Int, preferCachedDetail: Boolean = false): List<Pair<Int, BookDetailFile>> {
+        val detail = runCatching { library.detail(bookId, preferCache = preferCachedDetail) }.getOrNull() ?: return emptyList()
         val own = candidatesIn(detail).map { bookId to it }
         if (own.isNotEmpty()) return own
         return detail.linkedBooks
             .filter { l -> l.bookId != bookId && l.formats.any { it.equals("epub", ignoreCase = true) } }
             .flatMap { l ->
-                val linked = runCatching { library.detail(l.bookId) }.getOrNull() ?: return@flatMap emptyList()
+                val linked = runCatching { library.detail(l.bookId, preferCache = preferCachedDetail) }.getOrNull() ?: return@flatMap emptyList()
                 candidatesIn(linked).map { l.bookId to it }
             }
     }
@@ -368,9 +368,9 @@ class ReadAlongRepository(
     }
 
     /** Loads the read-along for the playing book, or null if it has none or it can't be fetched. */
-    suspend fun open(bookId: Int, audiobookMs: Long, chapters: List<ManifestChapter>): ReadAlongBook? {
+    suspend fun open(bookId: Int, audiobookMs: Long, chapters: List<ManifestChapter>, preferCachedDetail: Boolean = false): ReadAlongBook? {
         if (!api.features.readAlong) return null
-        for ((owner, src) in candidates(bookId)) load(owner, src, audiobookMs, chapters)?.let { return it }
+        for ((owner, src) in candidates(bookId, preferCachedDetail)) load(owner, src, audiobookMs, chapters)?.let { return it }
         return null
     }
 

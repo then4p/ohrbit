@@ -200,10 +200,13 @@ class LibraryRepository(
         return found.distinctBy(BookCard::id).sortedWith(compareBy({ seriesPosition(it) ?: Double.MAX_VALUE }, { it.displayTitle.lowercase() })) to offline
     }
 
-    suspend fun detail(id: Int): BookDetail? = try {
-        api.bookDetail(id).also { d -> detailStore.update { it + (id to d) } }
-    } catch (e: java.io.IOException) {
-        detailStore.read()[id]
+    suspend fun detail(id: Int, preferCache: Boolean = false): BookDetail? {
+        if (preferCache) detailStore.read()[id]?.let { return it }
+        return try {
+            api.bookDetail(id).also { d -> detailStore.update { it + (id to d) } }
+        } catch (e: java.io.IOException) {
+            detailStore.read()[id]
+        }
     }
 
     /** Fresh manifest when online; the last one seen when not. Null only if never fetched and offline. */
@@ -217,6 +220,10 @@ class LibraryRepository(
     }
 
     suspend fun cachedManifest(bookId: Int): AudiobookManifest? = manifestStore.read()[bookId]
+
+    internal suspend fun putCachedManifest(bookId: Int, manifest: AudiobookManifest?) {
+        manifestStore.update { if (manifest == null) it - bookId else it + (bookId to manifest) }
+    }
 
     /** The saved manifest if it's already in memory (no waiting), for drawing a first frame. */
     fun manifestInMemory(bookId: Int): AudiobookManifest? = manifestStore.peek()?.get(bookId)

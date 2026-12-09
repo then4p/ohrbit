@@ -95,6 +95,7 @@ class ProgressRepository(
     private val _positions = MutableStateFlow<Map<Int, LocalPosition>>(emptyMap())
     val positions: StateFlow<Map<Int, LocalPosition>> = _positions.asStateFlow()
     private val pushLock = Mutex()
+    private val versionsLock = Mutex()
 
     /**
      * Listening sessions not yet accepted by the server, one file per account. They stay through
@@ -234,57 +235,71 @@ class ProgressRepository(
     }
 
     /** Push one book's position. Returns false when it should be retried later (offline). */
-    suspend fun push(bookId: Int): Boolean = pushLock.withLock {
-        val p = local(bookId) ?: return true
-        if (!p.dirty) return true
-        var base = p.serverRevision
-        // A book kept in two formats: the server can't tell how far along it is, so it's told.
-        val manifest = library.cachedManifest(bookId)?.takeIf { it.alternativesDropped && it.revision == p.manifestRevision }
-        val percent = manifest?.let { p.fraction * 100.0 }
-        val fileId = manifest?.assets?.firstOrNull { it.assetId == p.assetId }?.fileId
-        repeat(3) {
-            try {
-                val saved = api.putPlaybackState(
-                    bookId,
-                    PutPlaybackState(
-                        p.assetId, p.positionMs, Instant.ofEpochMilli(p.capturedAt).toString(), p.operationId, base, p.manifestRevision,
-                        bookPercent = percent.takeIf { fileId != null }, fileId = fileId,
-                    ),
-                )
-                markPushed(bookId, p, saved.revision)
-                if (manifest != null) runCatching { onVersionsPushed?.invoke(bookId, p, manifest) }
-                return true
-            } catch (e: ApiException) {
-                when (e.code) {
-                    409 -> {
-                        // Someone else (another device) saved in between. Newest position wins.
-                        val server = try { api.playbackState(bookId) } catch (_: IOException) { return false }
-                        if (server == null) {
-                            base = 0
-                        } else if (ProgressMerge.parseInstant(server.capturedAt) > p.capturedAt) {
-                            markPushed(bookId, p, server.revision)
-                            return true
-                        } else {
-                            base = server.revision
+    suspend fun push(bookId: Int): Boolean {
+        var versionsToSync: Pair<LocalPosition, AudiobookManifest>? = null
+        val ok = pushLock.withLock {
+            var p = local(bookId) ?: return@withLock true
+            if (!p.dirty) return@withLock true
+            var base = p.serverRevision
+            repeat(3) {
+                // A book kept in two formats: the server can't tell how far along it is, so it's told.
+                val manifest = library.cachedManifest(bookId)?.takeIf { it.alternativesDropped && it.revision == p.manifestRevision }
+                val percent = manifest?.let { p.fraction * 100.0 }
+                val fileId = manifest?.assets?.firstOrNull { it.assetId == p.assetId }?.fileId
+                try {
+                    val saved = api.putPlaybackState(
+                        bookId,
+                        PutPlaybackState(
+                            p.assetId, p.positionMs, Instant.ofEpochMilli(p.capturedAt).toString(), p.operationId, base, p.manifestRevision,
+                            bookPercent = percent.takeIf { fileId != null }, fileId = fileId,
+                        ),
+                    )
+                    markPushed(bookId, p, saved.revision)
+                    if (manifest != null) versionsToSync = p to manifest
+                    return@withLock true
+                } catch (e: ApiException) {
+                    when (e.code) {
+                        409 -> {
+                            // Someone else (another device) saved in between. Newest position wins.
+                            val server = try { api.playbackState(bookId) } catch (_: IOException) { return@withLock false }
+                            if (server == null) {
+                                base = 0
+                            } else if (ProgressMerge.parseInstant(server.capturedAt) > p.capturedAt) {
+                                if (adoptServerPosition(bookId, p, server)) return@withLock true
+                                // A newer local position was recorded while the 409 was in flight and
+                                // rebased onto server.revision: reload it and retry with the new base.
+                                val latest = local(bookId) ?: return@withLock true
+                                if (!latest.dirty) return@withLock true
+                                p = latest
+                                base = latest.serverRevision
+                            } else {
+                                base = server.revision
+                            }
+                        }
+                        412 -> {
+                            // The book's files changed on the server; this position no longer applies.
+                            library.manifest(bookId)
+                            markPushed(bookId, p, p.serverRevision)
+                            return@withLock true
+                        }
+                        401 -> return@withLock false
+                        else -> {
+                            if (e.code in 400..499) { markPushed(bookId, p, p.serverRevision); return@withLock true }
+                            return@withLock false
                         }
                     }
-                    412 -> {
-                        // The book's files changed on the server; this position no longer applies.
-                        library.manifest(bookId)
-                        markPushed(bookId, p, p.serverRevision)
-                        return true
-                    }
-                    401 -> return false
-                    else -> {
-                        if (e.code in 400..499) { markPushed(bookId, p, p.serverRevision); return true }
-                        return false
-                    }
+                } catch (_: IOException) {
+                    return@withLock false
                 }
-            } catch (_: IOException) {
-                return false
+            }
+            false
+        }
+        versionsToSync?.let { (p, manifest) ->
+            versionsLock.withLock {
+                runCatching { onVersionsPushed?.invoke(bookId, p, manifest) }
             }
         }
-        false
+        return ok
     }
 
     /** Push now if possible, otherwise leave it to the background sync. */
@@ -296,6 +311,50 @@ class ProgressRepository(
         var ok = pushSessions()
         for (id in store.read().filterValues { it.dirty }.keys) ok = push(id) && ok
         return ok
+    }
+
+    /**
+     * Adopts [server]'s position when nothing newer was recorded locally while the push was in flight.
+     * Returns true when the stored position is now clean, or false when a newer local position was
+     * rebased onto [server]'s revision and still needs to be pushed.
+     */
+    private suspend fun adoptServerPosition(bookId: Int, pushed: LocalPosition, server: PlaybackState): Boolean {
+        val timeline = library.cachedManifest(bookId)?.let(::BookTimeline)
+        val idx = timeline?.indexOfAsset(server.assetId) ?: -1
+        var clean = true
+        _positions.value = store.update { all ->
+            val current = all[bookId] ?: return@update all
+            val unchanged = current.capturedAt == pushed.capturedAt && current.positionMs == pushed.positionMs
+            val next = if (unchanged) {
+                if (timeline != null && idx >= 0) {
+                    LocalPosition(
+                        bookId = bookId,
+                        assetId = server.assetId,
+                        positionMs = server.positionMs,
+                        globalMs = timeline.toGlobal(idx, server.positionMs),
+                        totalMs = timeline.totalMs,
+                        capturedAt = ProgressMerge.parseInstant(server.capturedAt),
+                        manifestRevision = server.manifestRevision,
+                        serverRevision = server.revision,
+                        dirty = false,
+                    )
+                } else {
+                    // Cached manifest is missing or doesn't include server.assetId: never mix
+                    // server assetId/positionMs with old local globalMs/totalMs; keep local and mark clean.
+                    current.copy(serverRevision = server.revision, dirty = false)
+                }
+            } else {
+                // A newer local position was recorded while the 409 was in flight: keep it, rebase, and keep dirty.
+                clean = false
+                current.copy(
+                    serverRevision = server.revision,
+                    dirty = true,
+                    operationId = UUID.randomUUID().toString(),
+                )
+            }
+            all + (bookId to next)
+        }
+        return clean
     }
 
     private suspend fun markPushed(bookId: Int, pushed: LocalPosition, revision: Int) {
@@ -314,6 +373,10 @@ class ProgressRepository(
     /** Forgets this device's position for a book, so nothing gets pushed back after a reset. */
     suspend fun forget(bookId: Int) {
         _positions.value = store.update { it - bookId }
+    }
+
+    internal suspend fun restoreLocal(bookId: Int, position: LocalPosition?) {
+        _positions.value = store.update { if (position == null) it - bookId else it + (bookId to position) }
     }
 
     suspend fun clear() {
@@ -337,7 +400,7 @@ class ProgressSyncWorker(context: Context, params: WorkerParameters) : Coroutine
         // Every signed-in provider, not just the shown one: positions saved before a switch still get pushed.
         var ok = true
         for (p in Provider.entries) {
-            if (c.sessions.sessionFor(p) == null) continue
+            if (c.sessions.sessionFor(p) == null || c.sessions.needsReauthFor(p)) continue
             if (!c.spaceFor(p).progress.pushAll()) ok = false
         }
         return if (ok) Result.success() else Result.retry()

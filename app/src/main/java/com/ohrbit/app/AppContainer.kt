@@ -102,7 +102,7 @@ class ProviderSpace internal constructor(
         // A book kept in two formats: the server can't move its read-along EPUB from the audio
         // position (it counts the audio twice), so the sentence being narrated is sent directly.
         progress.onVersionsPushed = { bookId, p, manifest ->
-            val book = readAlong.open(bookId, manifest.totalDurationMs, manifest.chapters)
+            val book = readAlong.open(bookId, manifest.totalDurationMs, manifest.chapters, preferCachedDetail = true)
             val at = book?.timeline?.narrationAt(p.globalMs, p.totalMs)
             if (book != null && at != null) api.saveNarrationPosition(book.fileId, at)
         }

@@ -50,6 +50,7 @@ interface AuthSessions {
     fun updateTokens(access: String, refresh: String?, provider: Provider)
     /** The server refused [provider]'s sign-in for good: the user has to sign in again. */
     fun markNeedsReauth(provider: Provider)
+    fun needsReauthFor(provider: Provider): Boolean = false
 }
 
 class SessionStore(context: Context) : AuthSessions {
@@ -114,6 +115,7 @@ class SessionStore(context: Context) : AuthSessions {
      * Records that [provider]'s server refused the sign-in. The first time, [onSignedOut] tells
      * the user (a notification); repeats until they sign in again stay quiet.
      */
+    @Synchronized
     override fun markNeedsReauth(provider: Provider) {
         if (sessions[provider] == null || prefs.getBoolean(Keys(provider).reauth, false)) return
         prefs.edit(commit = true) { putBoolean(Keys(provider).reauth, true) }
@@ -121,7 +123,7 @@ class SessionStore(context: Context) : AuthSessions {
         onSignedOut(provider)
     }
 
-    fun needsReauthFor(provider: Provider) = needsReauth(provider)
+    override fun needsReauthFor(provider: Provider) = needsReauth(provider)
 
     /** Called when a provider's sign-in is refused, and when that no longer needs the user (signed in again, or out). Set by the container. */
     @Volatile var onSignedOut: (Provider) -> Unit = {}

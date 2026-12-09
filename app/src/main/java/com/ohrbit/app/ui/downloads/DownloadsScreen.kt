@@ -60,7 +60,10 @@ fun DownloadsScreen(navigator: Navigator) {
     val downloads by c.downloads.books.collectAsStateWithLifecycle()
     val snapshot by c.library.snapshot.collectAsStateWithLifecycle()
     var confirmRemove by remember { mutableStateOf<Int?>(null) }
-    val streamBytes by produceState(0L, downloads) { value = withContext(Dispatchers.IO) { c.caches.streamCache.cacheSpace } }
+    val completedCount = downloads.values.count { it.state == BookDownload.State.Completed }
+    val streamBytes by produceState(0L, downloads.size, completedCount) {
+        value = withContext(Dispatchers.IO) { c.caches.streamCache.cacheSpace }
+    }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
         androidx.compose.foundation.layout.Row(
@@ -73,7 +76,9 @@ fun DownloadsScreen(navigator: Navigator) {
             Text("Downloads", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 4.dp))
             AccountButton(navigator.openSettings)
         }
-        val list = downloads.values.sortedWith(compareBy<BookDownload> { it.state == BookDownload.State.Completed }.thenBy { c.library.cachedCard(it.bookId)?.displayTitle })
+        val list = remember(downloads, snapshot) {
+            downloads.values.sortedWith(compareBy<BookDownload> { it.state == BookDownload.State.Completed }.thenBy { c.library.cachedCard(it.bookId)?.displayTitle })
+        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 Surface(

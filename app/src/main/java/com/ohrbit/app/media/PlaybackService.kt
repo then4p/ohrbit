@@ -40,11 +40,23 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Updated synchronously by ExoPlayer's own listener (no 500ms ticker lag) and read safely
+        // from ExoPlayer's loader thread by PatientLoadErrorPolicy.
+        val playerBuffering = java.util.concurrent.atomic.AtomicBoolean(false)
+        val playerPlayWhenReady = java.util.concurrent.atomic.AtomicBoolean(false)
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(
                 // Reads through the shown provider's caches (looked up per file, so a provider switch applies).
                 DefaultMediaSourceFactory(DataSource.Factory { container.caches.playerDataSourceFactory.createDataSource() })
-                    .setLoadErrorHandlingPolicy(PatientLoadErrorPolicy { container.playback.onStreamLoadFailing() })
+                    .setLoadErrorHandlingPolicy(
+                        PatientLoadErrorPolicy(
+                            isOnline = { container.connectivity.state.value.online },
+                            isBuffering = playerBuffering::get,
+                            playWhenReady = playerPlayWhenReady::get,
+                        ) {
+                            container.playback.onStreamLoadFailing()
+                        },
+                    )
             )
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
@@ -56,6 +68,12 @@ class PlaybackService : MediaSessionService() {
             // the disk read-ahead covers long ones.
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(60_000, 5 * 60_000, 1_000, 2_000).build())
             .build()
+        exo.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                playerPlayWhenReady.set(player.playWhenReady)
+                playerBuffering.set(player.playbackState == Player.STATE_BUFFERING && player.playWhenReady)
+            }
+        })
 
         val coordinator = container.playback
         val player = BookPlayer(exo, coordinator)
@@ -161,10 +179,30 @@ class PlaybackService : MediaSessionService() {
  */
 private class BookPlayer(player: ExoPlayer, private val coordinator: PlaybackCoordinator) : ForwardingPlayer(player) {
     // Play requests from the notification, lock screen, headphones or Assistant.
-    override fun play() { coordinator.userStartedPlayback = true; super.play() }
+    // PlaybackCoordinator holds the raw ExoPlayer (not BookPlayer), so routing through it runs the
+    // same cross-device resume check without recursion.
+    override fun play() {
+        if (!coordinator.resumePlayback()) {
+            coordinator.userStartedPlayback = true
+            super.play()
+        }
+    }
+
+    override fun pause() {
+        coordinator.pause()
+        super.pause()
+    }
+
     override fun setPlayWhenReady(playWhenReady: Boolean) {
-        if (playWhenReady) coordinator.userStartedPlayback = true
-        super.setPlayWhenReady(playWhenReady)
+        if (playWhenReady) {
+            if (!coordinator.resumePlayback()) {
+                coordinator.userStartedPlayback = true
+                super.setPlayWhenReady(true)
+            }
+        } else {
+            coordinator.pause()
+            super.setPlayWhenReady(false)
+        }
     }
 
     override fun seekBack() = coordinator.skipBack()
@@ -186,18 +224,37 @@ private class BookPlayer(player: ExoPlayer, private val coordinator: PlaybackCoo
 /**
  * Keeps retrying network loads instead of failing playback: when the connection drops, the
  * player plays whatever is cached and then waits, resuming by itself when the network returns.
+ * Once the buffer actually runs dry while offline ([isBuffering] && ![isOnline]), stops retrying
+ * so ExoPlayer releases [C.WAKE_MODE_NETWORK] until connectivity returns.
  * Errors that won't fix themselves (missing file, auth) still fail fast.
  */
-private class PatientLoadErrorPolicy(private val onRetrying: () -> Unit) : DefaultLoadErrorHandlingPolicy() {
+internal class PatientLoadErrorPolicy(
+    private val isOnline: () -> Boolean = { true },
+    private val isBuffering: () -> Boolean = { false },
+    private val playWhenReady: () -> Boolean = { true },
+    private val onRetrying: () -> Unit,
+) : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val e = loadErrorInfo.exception
         if (e is HttpDataSource.InvalidResponseCodeException && e.responseCode in 400..499) return C.TIME_UNSET
         if (e is FileNotFoundException) return C.TIME_UNSET
         if (e is androidx.media3.common.ParserException) return C.TIME_UNSET
+        if (!isOnline()) {
+            // If buffered audio has run out while offline, fail cleanly so ExoPlayer releases its
+            // network wake lock and lets PlaybackCoordinator.onNetworkBack() resume later.
+            // If we're still playing buffered audio, back off slowly so we don't abort playback.
+            return if (isBuffering()) C.TIME_UNSET else OFFLINE_BUFFERED_RETRY_MS
+        }
         // Retried silently, so tell the UI: otherwise an unreachable server looks like a dead play button.
-        onRetrying()
+        // Only notify while the listener actually wants playback; background loads while paused must not
+        // re-set waitingForNetwork and interfere with tapping Play.
+        if (playWhenReady()) onRetrying()
         return minOf(1_000L * loadErrorInfo.errorCount, 5_000L)
     }
 
     override fun getMinimumLoadableRetryCount(dataType: Int): Int = Int.MAX_VALUE
+
+    companion object {
+        const val OFFLINE_BUFFERED_RETRY_MS = 30_000L
+    }
 }

@@ -117,9 +117,10 @@ private sealed interface SectionText {
 fun ReadAlongView(book: ReadAlongBook, np: NowPlaying, modifier: Modifier = Modifier) {
     val c = appContainer()
     val timeline = book.timeline
-    val pos = rememberSmoothPosition(np)
+    val posState = rememberSmoothPosition(np)
     // A touch early, so the highlight lands as the sentence starts rather than just after.
-    val active = timeline.sentenceAt(pos + 120)
+    // Derived so ReadAlongView only recomposes when the active sentence changes, not every 50ms.
+    val active by remember(timeline) { androidx.compose.runtime.derivedStateOf { timeline.sentenceAt(posState.value + 120) } }
     val activeText = timeline.textSentence(active)
     val section = if (active >= 0) timeline.section(active) else timeline.section(0)
 
@@ -177,15 +178,20 @@ fun ReadAlongView(book: ReadAlongBook, np: NowPlaying, modifier: Modifier = Modi
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
             }
-            is SectionText.Ready -> Lyrics(
-                t.paragraphs, activeText, t.section,
-                marks = if (searching) hits.orEmpty().filter { it.section == t.section } else emptyList(),
-                focus = focus?.takeIf { it.section == t.section },
-                searching = searching,
-                onSeekTo = { s -> c.playback.seekToGlobal(timeline.start(s)) },
-                onHit = { h -> c.playback.seekToGlobal(timeline.start(h.sentence)); closeSearch() },
-                onBackToCurrent = { closeSearch() },
-            )
+            is SectionText.Ready -> {
+                val sectionMarks = remember(searching, hits, t.section) {
+                    if (searching) hits.orEmpty().filter { it.section == t.section } else emptyList()
+                }
+                Lyrics(
+                    t.paragraphs, activeText, t.section,
+                    marks = sectionMarks,
+                    focus = focus?.takeIf { it.section == t.section },
+                    searching = searching,
+                    onSeekTo = { s -> c.playback.seekToGlobal(timeline.start(s)) },
+                    onHit = { h -> c.playback.seekToGlobal(timeline.start(h.sentence)); closeSearch() },
+                    onBackToCurrent = { closeSearch() },
+                )
+            }
         }
         // Search sits in the empty space above the resting line, out of the text's way.
         androidx.compose.animation.AnimatedVisibility(
@@ -261,19 +267,19 @@ private fun SearchBar(
 
 /** The playing position, advanced between the player's twice-a-second updates so the highlight is prompt. */
 @Composable
-private fun rememberSmoothPosition(np: NowPlaying): Long {
-    var shown by remember { mutableLongStateOf(np.positionMs) }
+private fun rememberSmoothPosition(np: NowPlaying): androidx.compose.runtime.State<Long> {
+    val shown = remember { mutableLongStateOf(np.positionMs) }
     val running = np.isPlaying && !np.isBuffering && !np.isLoading
     LaunchedEffect(np.positionMs, running, np.speed) {
         val base = np.positionMs
         // Small backward corrections from the player are smoothed over; real seeks jump.
-        if (base >= shown || shown - base > 1_500 || !running) shown = base
+        if (base >= shown.longValue || shown.longValue - base > 1_500 || !running) shown.longValue = base
         if (!running) return@LaunchedEffect
         val t0 = System.nanoTime()
         while (true) {
             delay(50)
             val now = base + ((System.nanoTime() - t0) / 1_000_000 * np.speed).toLong()
-            if (now > shown) shown = now
+            if (now > shown.longValue) shown.longValue = now
         }
     }
     return shown
@@ -428,20 +434,22 @@ private fun Paragraph(
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val tap by rememberUpdatedState(onTap)
     val g = if (lit >= 0 || dimming >= 0) glow() else 1f
-    val text = buildAnnotatedString {
-        append(p.text)
-        addStyle(SpanStyle(color = dim), 0, p.text.length)
-        for (s in p.spans) {
-            val color = when (s.sentence) {
-                lit -> lerp(dim, bright, g)
-                dimming -> lerp(bright, dim, g)
-                else -> continue
+    val text = remember(p, lit, dimming, g, marks, focus, dim, bright, found) {
+        buildAnnotatedString {
+            append(p.text)
+            addStyle(SpanStyle(color = dim), 0, p.text.length)
+            for (s in p.spans) {
+                val color = when (s.sentence) {
+                    lit -> lerp(dim, bright, g)
+                    dimming -> lerp(bright, dim, g)
+                    else -> continue
+                }
+                addStyle(SpanStyle(color = color), s.start, s.end)
             }
-            addStyle(SpanStyle(color = color), s.start, s.end)
+            for (m in marks) addStyle(SpanStyle(color = if (m == focus) found.onFocus else found.onMark), m.start, m.end)
         }
-        for (m in marks) addStyle(SpanStyle(color = if (m == focus) found.onFocus else found.onMark), m.start, m.end)
     }
-    val litSpans = if (lit >= 0) p.spans.filter { it.sentence == lit } else emptyList()
+    val litSpans = remember(p, lit) { if (lit >= 0) p.spans.filter { it.sentence == lit } else emptyList() }
     val report by rememberUpdatedState(onActiveTop)
     LaunchedEffect(lit, layout) {
         val r = layout ?: return@LaunchedEffect

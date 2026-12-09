@@ -95,26 +95,45 @@ class HttpClients(private val sessions: AuthSessions, activity: ServerActivity? 
 
     private inner class TokenRefreshAuthenticator : Authenticator {
         private val lock = Any()
+        private val lastFailure = mutableMapOf<Provider, Pair<String, Long>>()
 
         override fun authenticate(route: Route?, response: Response): Request? {
-            if (response.priorResponse != null) return null // already retried once
+            // Stop only if we already retried an auth failure (redirects also populate priorResponse).
+            var prior = response.priorResponse
+            while (prior != null) {
+                if (prior.code == 401) return null
+                prior = prior.priorResponse
+            }
             val sent = response.request.header("Authorization")?.removePrefix("Bearer ") ?: return null
             synchronized(lock) {
                 val session = sessionForUrl(response.request.url.toString()) ?: return null
+                // Another request already discovered this sign-in was revoked: don't replay the dead token.
+                if (sessions.needsReauthFor(session.provider)) return null
                 // Another request refreshed while this one was in flight: just retry with the new token.
                 if (session.accessToken != sent) {
                     return response.request.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build()
+                }
+                // Another request's refresh for this same token just failed due to network/5xx: don't pile on another retry storm.
+                val prev = lastFailure[session.provider]
+                if (prev != null && prev.first == sent && clockMs() - prev.second < REFRESH_FAILURE_COOLDOWN_MS) {
+                    refreshUnreachable.set(true)
+                    return null
                 }
                 val refreshed = try {
                     refreshWithRetries(session)
                 } catch (e: ApiException) {
                     if (e.code == 401 || e.code == 403) sessions.markNeedsReauth(session.provider)
-                    else refreshUnreachable.set(true) // the server is having trouble, not refusing us
+                    else {
+                        lastFailure[session.provider] = sent to clockMs()
+                        refreshUnreachable.set(true) // the server is having trouble, not refusing us
+                    }
                     return null
                 } catch (_: IOException) {
+                    lastFailure[session.provider] = sent to clockMs()
                     refreshUnreachable.set(true)
                     return null
                 }
+                lastFailure.remove(session.provider)
                 sessions.updateTokens(refreshed.first, refreshed.second, session.provider)
                 return response.request.newBuilder().header("Authorization", "Bearer ${refreshed.first}").build()
             }
@@ -149,8 +168,15 @@ class HttpClients(private val sessions: AuthSessions, activity: ServerActivity? 
     /** How long to wait before each refresh attempt; see [refreshWithRetries]. Shortened in tests. */
     @Volatile var refreshRetryDelaysMs = longArrayOf(0, 1_000, 3_000, 6_000)
 
+    /** Clock for refresh-failure cooldown. Replaceable in tests. */
+    @Volatile var clockMs: () -> Long = System::currentTimeMillis
+
     /** Each provider's API, for token refresh. Set once by the container (the APIs need this class first). */
     @Volatile var backendFor: (Provider) -> BackendApi? = { null }
+
+    companion object {
+        const val REFRESH_FAILURE_COOLDOWN_MS = 5_000L
+    }
 }
 
 internal fun apiError(code: Int, body: String): ApiException {

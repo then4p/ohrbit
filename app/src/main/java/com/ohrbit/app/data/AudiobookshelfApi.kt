@@ -511,14 +511,17 @@ class AudiobookshelfApi(
         val total = timeline.totalMs.coerceAtLeast(1)
         val fraction = (globalMs.toDouble() / total).coerceIn(0.0, 1.0)
         val finished = total - globalMs < FINISHED_WITHIN_MS
-        val body = buildString {
-            append("""{"currentTime":${globalMs / 1000.0},"duration":${total / 1000.0},"progress":$fraction""")
-            if (finished) append(""","isFinished":true""")
-            append("}")
-        }
-        send("PATCH", "/api/me/progress/${key(bookId)}", body)
-        progress = null
         val at = ProgressMerge.parseInstant(state.capturedAt).takeIf { it > 0 } ?: now()
+        val itemKey = key(bookId)
+        val cached = progress?.byItem?.get(itemKey)
+        // Send isFinished:true at the end, and isFinished:false only when restarting a book that
+        // was already finished before this position was captured; omit it otherwise so a stale
+        // queued offline push doesn't un-finish a book marked finished on another device.
+        val includeFinished = finished || (cached?.isFinished == true && cached.lastUpdate < at)
+        val finishedJson = if (includeFinished) ""","isFinished":$finished""" else ""
+        val body = """{"currentTime":${globalMs / 1000.0},"duration":${total / 1000.0},"progress":$fraction$finishedJson}"""
+        send("PATCH", "/api/me/progress/$itemKey", body)
+        progress = null
         return PlaybackState(state.assetId, state.positionMs, fraction * 100, finished, AbsMapping.iso(at), (at / 1000).toInt(), manifest.revision)
     }
 

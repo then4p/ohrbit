@@ -97,6 +97,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -634,11 +635,16 @@ fun ScrubBar(
     val seek by rememberUpdatedState(onSeek)
     val scrub by rememberUpdatedState(onScrub)
     // The played part ripples while audio plays (like Android's media controls) and flattens
-    // when paused or while the user drags.
-    val amp by animateFloatAsState(if (playing && !dragging && com.ohrbit.app.ui.common.wavesOn()) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "amp")
-    val phase by rememberInfiniteTransition(label = "wave").animateFloat(
-        0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(1_400, easing = LinearEasing)), label = "phase",
-    )
+    // when paused or while the user drags. Only run the infinite transition while the wave is visible,
+    // and read ampState.value inside derivedStateOf / Canvas so ScrubBar doesn't recompose every frame.
+    val ampState = animateFloatAsState(if (playing && !dragging && com.ohrbit.app.ui.common.wavesOn()) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "amp")
+    val waveActive by remember { derivedStateOf { ampState.value > 0f } }
+    val phaseState = if (waveActive) {
+        rememberInfiniteTransition(label = "wave").animateFloat(
+            0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(1_400, easing = LinearEasing)), label = "phase",
+        )
+    } else null
+    val wavePath = remember { Path() }
 
     Canvas(
         Modifier.fillMaxWidth().height(36.dp)
@@ -659,6 +665,7 @@ fun ScrubBar(
                 )
             }
     ) {
+        val amp = ampState.value
         val h = trackH.toPx()
         val thumbX = size.width * shown
         val cy = size.height / 2
@@ -671,17 +678,15 @@ fun ScrubBar(
         val zrX = size.width * zr
         val gapL = if (zl > 0.002f) zoneGap / 2 else 0f
         val gapR = if (zr < 0.998f) zoneGap / 2 else 0f
-        val pieces = listOf(
-            Triple(0f, zlX - gapL, endH),
-            Triple(zlX + gapL, zrX - gapR, h),
-            Triple(zrX + gapR, size.width, endH),
-        )
+        fun drawSegment(a: Float, b: Float, ph: Float, from: Float, to: Float, color: Color) {
+            val s = maxOf(from, a)
+            val e = minOf(to, b)
+            if (e > s + 0.5f) drawRoundRect(color, Offset(s, cy - ph / 2), Size(e - s, ph), CornerRadius(ph / 2))
+        }
         fun track(from: Float, to: Float, color: Color) {
-            for ((a, b, ph) in pieces) {
-                val s = maxOf(from, a)
-                val e = minOf(to, b)
-                if (e > s + 0.5f) drawRoundRect(color, Offset(s, cy - ph / 2), Size(e - s, ph), CornerRadius(ph / 2))
-            }
+            drawSegment(0f, zlX - gapL, endH, from, to, color)
+            drawSegment(zlX + gapL, zrX - gapR, h, from, to, color)
+            drawSegment(zrX + gapR, size.width, endH, from, to, color)
         }
         // Remaining track (starts after the thumb, so it never shows beneath the wave)
         val restStart = (thumbX + gap).coerceAtMost(size.width)
@@ -698,21 +703,25 @@ fun ScrubBar(
             if (a < 0.3f) {
                 track(0f, playedEnd, scheme.primary)
             } else {
+                val phase = phaseState?.value ?: 0f
                 val wavelength = 28.dp.toPx()
                 fun waveY(x: Float) = cy + a * sin(x / wavelength * 2 * Math.PI.toFloat() - phase)
-                for ((from, to, ph) in pieces) {
+                fun drawWave(from: Float, to: Float, ph: Float) {
                     val stroke = ph * 0.75f
                     val end = minOf(playedEnd, to) - stroke / 2
                     var x = maxOf(0f, from) + stroke / 2
-                    if (end <= x) continue
-                    val path = Path()
-                    path.moveTo(x, waveY(x))
+                    if (end <= x) return
+                    wavePath.reset()
+                    wavePath.moveTo(x, waveY(x))
                     while (x < end) {
                         x = minOf(x + 2f, end)
-                        path.lineTo(x, waveY(x))
+                        wavePath.lineTo(x, waveY(x))
                     }
-                    drawPath(path, scheme.primary, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    drawPath(wavePath, scheme.primary, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
+                drawWave(0f, zlX - gapL, endH)
+                drawWave(zlX + gapL, zrX - gapR, h)
+                drawWave(zrX + gapR, size.width, endH)
             }
         }
         // Chapter boundaries (whole-book mode): small dots on the track

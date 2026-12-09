@@ -32,18 +32,33 @@ class ServerActivity {
 
     val interceptor = Interceptor { chain ->
         val path = chain.request().url.encodedPath
-        if (path.contains("/epub/") || path.endsWith("/content") || path.endsWith("/cover") || path.endsWith("/thumbnail")) {
+        if (isBackgroundMediaPath(path)) {
             return@Interceptor chain.proceed(chain.request())
         }
         begin()
+        var ok = false
         try {
-            chain.proceed(chain.request()).also { _reachable.value = it.code < 500; end(ok = it.code < 500) }
+            chain.proceed(chain.request()).also {
+                ok = it.code < 500
+                _reachable.value = ok
+            }
         } catch (e: IOException) {
             if (!(e.message ?: "").contains("Canceled", ignoreCase = true)) _reachable.value = false
-            end(ok = false)
             throw e
+        } finally {
+            end(ok = ok)
         }
     }
+
+    internal fun isBackgroundMediaPath(path: String): Boolean =
+        path.contains("/epub/") ||
+            path.contains("/file/") ||
+            path.endsWith("/content") ||
+            path.endsWith("/stream") ||
+            path.endsWith("/cover") ||
+            path.endsWith("/thumbnail") ||
+            path.endsWith("/audiobook-cover") ||
+            path.endsWith("/audiobook-thumbnail")
 
     private fun begin() = synchronized(lock) {
         if (inFlight++ == 0) { failedThisRound = false; _busy.value = true }

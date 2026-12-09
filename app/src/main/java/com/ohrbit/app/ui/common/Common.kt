@@ -78,8 +78,13 @@ fun BookCover(
 /** Quiet on purpose: a small, see-through mark that's noticeable without competing with the cover. */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.DownloadedBadge(bookId: Int, lifted: Boolean) {
-    val downloads by appContainer().downloads.books.collectAsStateWithLifecycle()
-    if (downloads[bookId]?.state != com.ohrbit.app.media.BookDownload.State.Completed) return
+    val downloadsState = appContainer().downloads.books.collectAsStateWithLifecycle()
+    val downloaded by androidx.compose.runtime.remember(bookId, downloadsState) {
+        androidx.compose.runtime.derivedStateOf {
+            downloadsState.value[bookId]?.state == com.ohrbit.app.media.BookDownload.State.Completed
+        }
+    }
+    if (!downloaded) return
     Box(
         Modifier.align(Alignment.BottomEnd)
             // Clears the progress bar along the bottom edge when there is one.
