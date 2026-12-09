@@ -62,4 +62,13 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "ohrbit-$VERSION.apk" --title "Ohrbit $VERSION" --generate-notes --verify-tag
+        # The notes come from release-notes/<version>.md. Without one the release still goes out, with
+        # GitHub's generated notes (just a changelog link), and the notes can be added afterwards.
+        run: |
+          NOTES="release-notes/$VERSION.md"
+          if [ -s "$NOTES" ]; then
+            gh release create "$GITHUB_REF_NAME" "ohrbit-$VERSION.apk" --title "Ohrbit $VERSION" --notes-file "$NOTES" --verify-tag
+          else
+            echo "::warning::$NOTES is missing: publishing with generated notes"
+            gh release create "$GITHUB_REF_NAME" "ohrbit-$VERSION.apk" --title "Ohrbit $VERSION" --generate-notes --verify-tag
+          fi
