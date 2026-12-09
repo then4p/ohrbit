@@ -192,7 +192,7 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
 
     override suspend fun bookDetail(id: Int): BookDetail = get("/books/$id", BookDetail.serializer())
 
-    override suspend fun manifest(bookId: Int): AudiobookManifest = get("/audiobooks/$bookId/manifest", AudiobookManifest.serializer())
+    override suspend fun manifest(bookId: Int): AudiobookManifest = AlternativeFormats.pickSmallest(get("/audiobooks/$bookId/manifest", AudiobookManifest.serializer()))
 
     /** The server answers `null` when this user has never played the book. */
     override suspend fun playbackState(bookId: Int): PlaybackState? =

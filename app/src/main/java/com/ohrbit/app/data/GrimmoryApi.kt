@@ -76,6 +76,8 @@ data class GrimmoryProgress(
 data class GrimmoryAudioInfo(
     val bookId: Long = 0,
     val bookFileId: Long = 0,
+    /** Read from the audio file's own tags; Grimmory leaves an Opus book's metadata authors empty. */
+    val author: String? = null,
     val durationMs: Long? = null,
     val totalSizeBytes: Long? = null,
     val folderBased: Boolean = false,
@@ -238,7 +240,7 @@ object GrimmoryMapping {
             book = ManifestBook(
                 id = book.id.toInt(),
                 title = title(book).orEmpty(),
-                authors = m.authors,
+                authors = m.authors.filter { it.isNotBlank() }.ifEmpty { names(info.author) },
                 narrators = names(m.narrator),
                 hasCover = hasCover(book),
             ),
@@ -416,7 +418,7 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
         get("/audiobooks/$bookId/info?bookType=${GrimmoryMapping.AUDIOBOOK}", GrimmoryAudioInfo.serializer()).also { infos[bookId] = it }
 
     override suspend fun manifest(bookId: Int): AudiobookManifest =
-        GrimmoryMapping.manifest(book(bookId), info(bookId)).also { manifests[bookId] = it }
+        AlternativeFormats.pickSmallest(GrimmoryMapping.manifest(book(bookId), info(bookId))).also { manifests[bookId] = it }
 
     private suspend fun manifestFor(bookId: Int): AudiobookManifest = manifests[bookId] ?: manifest(bookId)
 

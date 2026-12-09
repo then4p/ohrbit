@@ -115,6 +115,47 @@ epub "$D/Letters from the Lighthouse.epub" "Letters from the Lighthouse" "Rosali
 D="$OUT/Katherine Johnson/A Book Without Sound"; mkdir -p "$D"
 epub "$D/A Book Without Sound.epub" "A Book Without Sound" "Katherine Johnson" "Silence" "More Silence"
 
+# 8. One book as two files in one folder: an M4B (64 kbps) and a smaller Ogg Opus (24 kbps) of the same
+#    20 min, 4 chapters. Ohrbit should play the smaller file, not both one after the other.
+D="$OUT/Lise Meitner/Zwei Fassungen"
+if [ ! -f "$D/Zwei Fassungen.opus" ]; then
+  mkdir -p "$D"; echo "Generating: Zwei Fassungen (M4B and Opus of the same book)"
+  printf 'Teil %s\n' Eins Zwei Drei Vier | metadata "Zwei Fassungen" "Lise Meitner" "Narrator Nova" 300000 > "$TMP/m9.txt"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=392:duration=1200:sample_rate=48000" \
+    -i "$TMP/m9.txt" -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a aac -b:a 64k -movflags +faststart -f mp4 "$D/Zwei Fassungen.m4b"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=392:duration=1200:sample_rate=48000" \
+    -i "$TMP/m9.txt" -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a libopus -b:a 24k "$D/Zwei Fassungen.opus"
+fi
+
+# 9. Ogg Opus with chapters in CHAPTERxxx Vorbis comments and an AVIF cover in METADATA_BLOCK_PICTURE,
+#    75 min, 12 chapters. The tags are written out of order with mixed-case keys and UTF-8 names, and the
+#    cover makes the OpusTags packet span several Ogg pages. No cover.jpg: the embedded one is the only cover.
+D="$OUT/Emmy Noether/Die Uhr im Wohnzimmer"; F="$D/Die Uhr im Wohnzimmer.opus"
+if [ ! -f "$F" ]; then
+  mkdir -p "$D"; echo "Generating: Die Uhr im Wohnzimmer (Ogg Opus, CHAPTER tags, AVIF cover)"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=349:duration=4500:sample_rate=48000" -af volume=0.3 -ac 1 \
+    -map_metadata -1 -c:a libopus -b:a 16k "$TMP/plain.opus"
+  ffmpeg -loglevel error -y -f lavfi -i "gradients=s=1200x1200:c0=0x2d1b4e:c1=0xe8a33d:x0=0:y0=0:x1=1200:y1=1200:d=1" \
+    -vf "drawbox=x=180:y=180:w=840:h=840:color=white@0.15:t=fill,noise=alls=16:allf=u" \
+    -frames:v 1 -pix_fmt yuv420p -c:v libaom-av1 -still-picture 1 -crf 24 "$TMP/cover.avif"
+  # Chapter starts in ms; written below in shuffled order, so readers must sort by index.
+  python3 -I - "$TMP/tags.txt" <<'PY'
+import sys
+starts = [0, 149081, 512340, 901777, 1333002, 1799500, 2250125, 2702999, 3150450, 3599999, 3905321, 4260800]
+names = ["Intro", "Vorwort", "Kapitel 1: Ankunft", "Kapitel 2: Die Treppe", "Kapitel 3: Über den Dächern",
+         "Kapitel 4: Müßiggang", "Kapitel 5: Das Pendel", "Kapitel 6: Zahnräder", "Kapitel 7: Nachtschicht",
+         "Kapitel 8: Stillstand", "Kapitel 9: Aufziehen", "Epilog Im Wohnzimmer"]
+fmt = lambda ms: "%02d:%02d:%02d.%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+lines = ["TITLE=Die Uhr im Wohnzimmer", "artist=Emmy Noether", "ALBUMARTIST=Emmy Noether",
+         "Album=Die Uhr im Wohnzimmer", "GENRE=Audiobook"]
+for i in [7, 0, 11, 3, 1, 9, 5, 2, 10, 4, 8, 6]:
+    key = "CHAPTER%03d" % i if i % 2 == 0 else "chapter%03d" % i
+    lines += [key + "=" + fmt(starts[i]), key + ("NAME" if i % 2 == 0 else "name") + "=" + names[i]]
+open(sys.argv[1], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+  python3 -I "$(dirname "$0")/opus-tags.py" "$TMP/plain.opus" "$F" "$TMP/cover.avif" image/avif "$TMP/tags.txt"
+fi
+
 # Series: The Orbit of Echoes (#1) and The Paper Planetarium (#2) belong to "The Orbit Cycle", so
 # the series pages and the player's series swipe have something to show. Every server reads it from
 # somewhere else, so it goes in all of them; each step is skipped once done, books made earlier included.

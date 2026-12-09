@@ -377,7 +377,12 @@ class PlaybackCoordinator(
 
     private fun mediaItems(baseUrl: String, bookId: Int, timeline: BookTimeline): List<MediaItem> {
         val m = timeline.manifest
-        val cover = if (m.book.hasCover) api.coverUrl(bookId, library.cachedCard(bookId)?.coverVersion.orEmpty(), thumbnail = false) else null
+        val cover = when {
+            m.book.hasCover -> api.coverUrl(bookId, library.cachedCard(bookId)?.coverVersion.orEmpty(), thumbnail = false)
+            // No server cover: an Ogg file may carry its own, which the session's bitmap loader reads.
+            timeline.assets.firstOrNull()?.let { ReadAheadPlanner.isOgg(it.format) } == true -> EmbeddedCover.uri(space().provider, bookId).toString()
+            else -> null
+        }
         return timeline.assets.mapIndexed { i, asset ->
             MediaItem.Builder()
                 .setMediaId("$bookId/${asset.assetId}")

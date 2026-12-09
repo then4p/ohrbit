@@ -26,6 +26,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.ohrbit.app.ui.common.appContainer
+import com.ohrbit.app.ui.common.coverModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -35,10 +36,10 @@ fun rememberCoverColor(bookId: Int, hasCover: Boolean, coverVersion: String?): C
     val c = appContainer()
     val context = LocalContext.current
     val key = "$bookId/$coverVersion"
-    val color by produceState(if (hasCover) knownColors[key] else null, bookId, hasCover, coverVersion) {
-        if (!hasCover) { value = null; return@produceState }
+    val color by produceState(knownColors[key], bookId, hasCover, coverVersion) {
         knownColors[key]?.let { value = it; return@produceState }
-        val url = c.api.coverUrl(bookId, coverVersion.orEmpty(), thumbnail = true) ?: return@produceState
+        if (!hasCover) value = null // no server cover: untinted unless the audio file has one
+        val url = c.coverModel(bookId, hasCover, coverVersion, thumbnail = true) ?: return@produceState
         val request = ImageRequest.Builder(context).data(url).size(64).allowHardware(false).build()
         val bitmap = (c.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap() ?: return@produceState
         value = withContext(Dispatchers.Default) { dominantColor(bitmap) }.also { knownColors[key] = it }

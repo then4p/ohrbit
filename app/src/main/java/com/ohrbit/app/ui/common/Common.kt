@@ -109,15 +109,18 @@ private fun CoverImage(bookId: Int, title: String, hasCover: Boolean, coverVersi
     val container = appContainer()
     var failed by remember(bookId, coverVersion) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
-        if (!hasCover || failed) {
-            GeneratedCover(title, Modifier.fillMaxSize(), titleSize)
-        } else {
+        // Without a server cover the generated one shows while the audio file is checked for an
+        // embedded cover, and stays if there is none.
+        if (!hasCover || failed) GeneratedCover(title, Modifier.fillMaxSize(), titleSize)
+        if (!failed) {
             AsyncImage(
-                model = container.api.coverUrl(bookId, coverVersion.orEmpty(), thumbnail),
+                model = container.coverModel(bookId, hasCover, coverVersion, thumbnail),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onError = { failed = true },
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                modifier = Modifier.fillMaxSize().then(
+                    if (hasCover) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest) else Modifier
+                ),
             )
         }
     }

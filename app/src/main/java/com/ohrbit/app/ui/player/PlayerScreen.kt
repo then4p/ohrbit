@@ -129,6 +129,7 @@ import com.ohrbit.app.media.NowPlaying
 import com.ohrbit.app.media.SleepTimer
 import com.ohrbit.app.ui.common.BookCover
 import com.ohrbit.app.ui.common.appContainer
+import com.ohrbit.app.ui.common.coverModel
 import com.ohrbit.app.ui.common.formatClock
 import com.ohrbit.app.ui.common.formatDuration
 import com.ohrbit.app.ui.main.Navigator
@@ -246,7 +247,7 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
             if (coverMode) {
                 // The cover itself, hugely blurred, under a scrim in the cover's own deep tone.
                 AsyncImage(
-                    model = c.api.coverUrl(np.bookId, card?.coverVersion.orEmpty(), thumbnail = true),
+                    model = c.coverModel(np.bookId, card?.hasCover ?: np.hasCover, card?.coverVersion, thumbnail = true),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(70.dp),

@@ -71,6 +71,26 @@ class AudiobookshelfServerTest {
         assertEquals("$wrong", abs, (wrong as ProbeResult.Problem).otherProvider)
     }
 
+    /** The chaptered Opus book (CHAPTER tags, AVIF cover) and the book kept as both an M4B and an Opus file. */
+    @Test
+    fun opusChaptersCoverAndTwoVersionsOfOneBook() = runBlocking {
+        c.signIn(abs, server, user, password)
+        val books = c.api.queryBooks(BookQuery(sort = listOf(SortSpec("title", "asc")), pagination = Pagination(0, 50))).items
+        val uhr = c.api.manifest(books.first { it.title == "Die Uhr im Wohnzimmer" }.id)
+        assertEquals(listOf("Emmy Noether"), uhr.book.authors)
+        assertEquals(12, uhr.chapters.size)
+        assertEquals("sorted by start, not tag order", uhr.chapters.sortedBy { it.startMs }, uhr.chapters)
+        assertEquals("Kapitel 3: Über den Dächern", uhr.chapters[4].title)
+        assertEquals(3_599_999L, uhr.chapters[9].startMs)
+        val cover = com.ohrbit.app.media.EmbeddedCover.load(c.spaceFor(abs), c.sessions, uhr.book.id, "test")
+        assertEquals("image/avif", cover?.mime)
+        assertTrue("decodes", android.graphics.BitmapFactory.decodeByteArray(cover!!.bytes, 0, cover.bytes.size)?.width == 1200)
+
+        val two = c.api.manifest(books.first { it.title == "Zwei Fassungen" }.id)
+        assertEquals("only the smaller Opus file", listOf("opus"), two.assets.map { it.format })
+        assertTrue("20 minutes, not 40: ${two.totalDurationMs}", two.totalDurationMs in 1_195_000L..1_205_000L)
+    }
+
     @Test
     fun signInBrowseAndSyncProgress() = runBlocking {
         val bookOrbitSession = c.sessionFor(Provider.BookOrbit)

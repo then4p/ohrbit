@@ -149,7 +149,11 @@ class AppContainer(private val app: Application) {
     val playback = PlaybackCoordinator(app, sessions, { active }, settings, connectivity, scope)
 
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { http.authed })) }
+        .components {
+            add(OkHttpNetworkFetcherFactory(callFactory = { http.authed }))
+            add(com.ohrbit.app.media.EmbeddedCoverFetcher.Factory(this@AppContainer))
+            add(com.ohrbit.app.media.EmbeddedCoverFetcher.Keyer())
+        }
         .memoryCache { MemoryCache.Builder().maxSizePercent(app, 0.15).build() }
         // Each provider's covers are cached in its own directory.
         .diskCache { SwitchingDiskCache { active.coverCache } }

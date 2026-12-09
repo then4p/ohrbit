@@ -66,7 +66,10 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val bitmapLoader = CacheBitmapLoader(
-            DataSourceBitmapLoader.Builder(this).setDataSourceFactory(container.caches.httpFactory).build()
+            EmbeddedCoverBitmapLoader(
+                DataSourceBitmapLoader.Builder(this).setDataSourceFactory(container.caches.httpFactory).build(),
+                container,
+            )
         )
         session = MediaSession.Builder(this, player)
             .setSessionActivity(open)

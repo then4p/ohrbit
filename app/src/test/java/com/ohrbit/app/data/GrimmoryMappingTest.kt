@@ -108,6 +108,14 @@ class GrimmoryMappingTest {
         assertEquals("The Orbit of Echoes", m.book.title)
     }
 
+    @Test fun anOpusBookTakesItsAuthorFromTheFile() {
+        // Grimmory leaves the metadata authors of an Opus book empty but reads them into the audio info.
+        val book = single.copy(metadata = single.metadata.copy(authors = emptyList()))
+        val m = GrimmoryMapping.manifest(book, singleInfo.copy(author = "Emmy Noether"))
+        assertEquals(listOf("Emmy Noether"), m.book.authors)
+        assertEquals(single.metadata.authors, GrimmoryMapping.manifest(single, singleInfo.copy(author = "Someone Else")).book.authors)
+    }
+
     @Test fun folderManifestHasOneAssetAndChapterPerTrack() {
         val m = GrimmoryMapping.manifest(folder, folderInfo)
         assertEquals(listOf("track0", "track1", "track2"), m.assets.map { it.assetId })

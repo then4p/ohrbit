@@ -483,7 +483,7 @@ class AudiobookshelfApi(
     override suspend fun bookDetail(id: Int): BookDetail = AbsMapping.detail(id, item(id))
 
     override suspend fun manifest(bookId: Int): AudiobookManifest =
-        AbsMapping.manifest(bookId, item(bookId)).also { manifests[bookId] = it }
+        AlternativeFormats.pickSmallest(AbsMapping.manifest(bookId, item(bookId))).also { manifests[bookId] = it }
 
     private suspend fun manifestFor(bookId: Int): AudiobookManifest = manifests[bookId] ?: manifest(bookId)
 
