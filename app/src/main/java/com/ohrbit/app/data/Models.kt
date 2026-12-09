@@ -250,6 +250,25 @@ data class PlaybackState(
     val manifestRevision: String,
 )
 
+/** Time spent listening to a book, for the server's listening stats and streaks. */
+@Serializable
+data class ListeningSession(
+    /** Stays the same for checkpoints of one session; the server keeps the longest. */
+    val sessionId: String,
+    val bookId: Int,
+    /** The server's id of the audio file the session started in. */
+    val fileId: Int,
+    /** Epoch millis. */
+    val startedAt: Long,
+    val endedAt: Long,
+    /** Time actually spent playing. */
+    val durationSeconds: Long,
+    /** Change in the book's percentage over the session. */
+    val progressDelta: Double? = null,
+    /** The book's percentage (0–100) at the end. */
+    val endProgress: Double? = null,
+)
+
 @Serializable
 data class PutPlaybackState(
     val assetId: String,

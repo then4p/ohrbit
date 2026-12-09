@@ -163,7 +163,16 @@ class AppContainer(private val app: Application) {
     /** Restarts every provider's unfinished downloads; see [DownloadTracker.resumeIfPending]. */
     fun resumePendingDownloads() = spaces.values.forEach { it.downloads.resumeIfPending() }
 
+    val signInNotifications = SignInNotifications(app)
+
     init {
+        // A server that stops accepting the sign-in says so in a notification that leads to signing in again.
+        sessions.onSignedOut = signInNotifications::show
+        sessions.onSignedIn = { p ->
+            signInNotifications.dismiss(p)
+            // Positions and listening time saved while signed out can go now.
+            com.ohrbit.app.data.ProgressRepository.scheduleSync(app)
+        }
         http.backendFor = ::apiFor
         // Bring up every signed-in provider, so its unfinished downloads and progress pushes resume.
         Provider.entries.filter { sessions.sessionFor(it) != null }.forEach(::spaceFor)

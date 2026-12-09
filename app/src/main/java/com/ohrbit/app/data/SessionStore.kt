@@ -32,7 +32,17 @@ data class Session(
  *
  * BookOrbit keeps the keys it had before providers existed, so existing sign-ins carry over.
  */
-class SessionStore(context: Context) {
+/** What the HTTP layer needs from the stored sign-ins (an interface, so it can be tested off-device). */
+interface AuthSessions {
+    /** The shown provider's sign-in. */
+    val current: Session?
+    fun all(): Collection<Session>
+    fun updateTokens(access: String, refresh: String?, provider: Provider)
+    /** The server refused [provider]'s sign-in for good: the user has to sign in again. */
+    fun markNeedsReauth(provider: Provider)
+}
+
+class SessionStore(context: Context) : AuthSessions {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
     private val cipher = TokenCipher()
 
@@ -52,12 +62,12 @@ class SessionStore(context: Context) {
     private val _needsReauth = MutableStateFlow(needsReauth(_active.value))
     val needsReauth: StateFlow<Boolean> = _needsReauth.asStateFlow()
 
-    val current: Session? get() = _session.value
+    override val current: Session? get() = _session.value
 
     fun sessionFor(provider: Provider): Session? = sessions[provider]
 
     /** Every stored sign-in (for matching a request to its server). */
-    fun all(): Collection<Session> = sessions.values
+    override fun all(): Collection<Session> = sessions.values
 
     fun setActive(provider: Provider) {
         prefs.edit { putString(KEY_ACTIVE, provider.id) }
@@ -68,7 +78,11 @@ class SessionStore(context: Context) {
     /** Saves [session] in its provider's slot; it doesn't change which provider is active. */
     fun save(session: Session) {
         val k = Keys(session.provider)
-        prefs.edit {
+        val wasSignedOut = prefs.getBoolean(k.reauth, false)
+        // Written straight to disk: BookOrbit rotates the refresh token on every use and treats a
+        // replayed old one as stolen, revoking the sign-in. A new token lost to the process dying
+        // before a background write finished would sign the user out at the next refresh.
+        prefs.edit(commit = true) {
             putString(k.url, session.baseUrl)
             putString(k.user, session.username)
             putString(k.name, session.displayName)
@@ -78,17 +92,30 @@ class SessionStore(context: Context) {
         }
         sessions[session.provider] = session
         publish()
+        if (wasSignedOut) onSignedIn(session.provider)
     }
 
-    fun updateTokens(access: String, refresh: String?, provider: Provider = _active.value) {
+    override fun updateTokens(access: String, refresh: String?, provider: Provider) {
         val s = sessions[provider] ?: return
         save(s.copy(accessToken = access, refreshToken = refresh ?: s.refreshToken))
     }
 
-    fun markNeedsReauth(provider: Provider = _active.value) {
-        prefs.edit { putBoolean(Keys(provider).reauth, true) }
+    /**
+     * Records that [provider]'s server refused the sign-in. The first time, [onSignedOut] tells
+     * the user (a notification); repeats until they sign in again stay quiet.
+     */
+    override fun markNeedsReauth(provider: Provider) {
+        if (sessions[provider] == null || prefs.getBoolean(Keys(provider).reauth, false)) return
+        prefs.edit(commit = true) { putBoolean(Keys(provider).reauth, true) }
         publish()
+        onSignedOut(provider)
     }
+
+    fun needsReauthFor(provider: Provider) = needsReauth(provider)
+
+    /** Called when a provider's sign-in is refused, and when that no longer needs the user (signed in again, or out). Set by the container. */
+    @Volatile var onSignedOut: (Provider) -> Unit = {}
+    @Volatile var onSignedIn: (Provider) -> Unit = {}
 
     /** Forgets the sign-in of [provider] (the active one by default). */
     fun clear(provider: Provider = _active.value) {
@@ -96,6 +123,7 @@ class SessionStore(context: Context) {
         prefs.edit { listOf(k.url, k.user, k.name, k.access, k.refresh, k.reauth).forEach(::remove) }
         sessions.remove(provider)
         publish()
+        onSignedIn(provider) // signed out on purpose: nothing left to ask the user
     }
 
     private fun publish() {

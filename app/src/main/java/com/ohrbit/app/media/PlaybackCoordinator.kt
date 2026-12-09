@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.media3.common.C
+import com.ohrbit.app.data.ListeningSession
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -107,6 +108,28 @@ class PlaybackCoordinator(
     private var ticker: Job? = null
     private var lastRecord = 0L
     private var lastPush = 0L
+    private var lastCheckpoint = 0L
+    private val listening = ListeningTracker(elapsed = SystemClock::elapsedRealtime)
+
+    /** Where the player is in [l]'s book, as a percentage. */
+    private fun percentOf(l: Loaded, p: ExoPlayer): Double? {
+        val total = l.timeline.totalMs.takeIf { it > 0 } ?: return null
+        return l.timeline.toGlobal(p.currentMediaItemIndex, p.currentPosition) * 100.0 / total
+    }
+
+    /** Hands a finished (or checkpointed) listening session to the provider's progress, which sends it. */
+    private fun saveSession(session: ListeningSession?) {
+        session ?: return
+        val progress = progress
+        scope.launch { progress.recordAndPushSession(session) }
+    }
+
+    /** Ends the open listening session, if any. */
+    private fun closeSession() {
+        val l = loaded
+        val p = exo
+        saveSession(listening.stopped(if (l != null && p != null) percentOf(l, p) else null))
+    }
     private var lastReadAhead = 0L
     private var pendingSeekMs: Long? = null
 
@@ -265,6 +288,7 @@ class PlaybackCoordinator(
 
     /** Persist the current position now (pause, app close, service teardown). */
     fun saveNow() {
+        closeSession()
         val l = loaded ?: return
         val p = exo ?: return
         val idx = p.currentMediaItemIndex
@@ -301,6 +325,7 @@ class PlaybackCoordinator(
      * provider's last book so it can be resumed after switching back.
      */
     suspend fun stopForSwitch() {
+        closeSession()
         val l = loaded
         val p = exo
         if (l != null && p != null) {
@@ -441,6 +466,15 @@ class PlaybackCoordinator(
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                val l = loaded
+                val p = exo
+                if (l != null && p != null) {
+                    val fileId = l.timeline.assets.getOrNull(p.currentMediaItemIndex)?.fileId ?: l.timeline.assets.first().fileId
+                    saveSession(listening.started(l.bookId, fileId, percentOf(l, p)))
+                    lastCheckpoint = SystemClock.elapsedRealtime()
+                }
+            }
             if (isPlaying) startTicker() else {
                 ticker?.cancel()
                 saveNow()
@@ -569,6 +603,10 @@ class PlaybackCoordinator(
                         val idx = p.currentMediaItemIndex
                         val pos = p.currentPosition
                         launch { progress.record(l.bookId, l.timeline, idx, pos) }
+                    }
+                    if (listening.isOpen && now - lastCheckpoint > ListeningTracker.CHECKPOINT_MS) {
+                        lastCheckpoint = now
+                        saveSession(listening.checkpoint(percentOf(l, p)))
                     }
                     if (now - lastPush > 60_000) {
                         lastPush = now

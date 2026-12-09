@@ -17,12 +17,16 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ohrbit.app.data.Provider
 import com.ohrbit.app.ui.common.appContainer
 import com.ohrbit.app.ui.main.MainScreen
 import com.ohrbit.app.ui.setup.SetupFlow
 
+/** A request to sign in to [provider] again (from the notification); [serial] makes each tap count. */
+data class SignInRequest(val provider: Provider, val serial: Int)
+
 @Composable
-fun AppRoot(openPlayerRequest: Int) {
+fun AppRoot(openPlayerRequest: Int, signInRequest: SignInRequest? = null) {
     val c = appContainer()
     val session by c.sessions.session.collectAsStateWithLifecycle()
     val provider by c.activeProvider.collectAsStateWithLifecycle()
@@ -33,6 +37,13 @@ fun AppRoot(openPlayerRequest: Int) {
     var setupRun by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(session) { if (session == null && !inSetup) { setupRun++; inSetup = true } }
     val stores: ScreenStores = viewModel()
+    // The "sign in again" notification: show that server, then its sign-in with the address filled in.
+    LaunchedEffect(signInRequest) {
+        val req = signInRequest ?: return@LaunchedEffect
+        val server = c.sessions.sessionFor(req.provider)?.baseUrl ?: return@LaunchedEffect
+        c.switchProvider(req.provider)
+        reauthServer = server; setupRun++; inSetup = true
+    }
 
     Crossfade(inSetup, label = "root") { setup ->
         if (setup) {

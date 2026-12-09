@@ -87,6 +87,51 @@ class ProgressRepository(
     val positions: StateFlow<Map<Int, LocalPosition>> = _positions.asStateFlow()
     private val pushLock = Mutex()
 
+    /** Listening sessions not yet accepted by the server (kept through sign-outs and offline spells). */
+    private val sessionStore = JsonFileStore(
+        File(dir, "sessions.json"),
+        MapSerializer(String.serializer(), ListeningSession.serializer()),
+    ) { emptyMap() }
+    private val sessionLock = Mutex()
+
+    /** Saves a listening session, or a longer checkpoint of one, to be sent with [pushSessions]. */
+    suspend fun recordSession(session: ListeningSession) {
+        sessionStore.update { all ->
+            val known = all[session.sessionId]
+            if (known != null && known.durationSeconds >= session.durationSeconds) all else all + (session.sessionId to session)
+        }
+    }
+
+    suspend fun pendingSessions(): List<ListeningSession> = sessionStore.read().values.toList()
+
+    /**
+     * Sends the saved listening sessions. Returns false if some have to wait (offline, or signed
+     * out: they go once the user is signed in again). A session the server refuses outright, for
+     * example because its file is gone, is dropped.
+     */
+    suspend fun pushSessions(): Boolean = sessionLock.withLock {
+        var ok = true
+        for (s in sessionStore.read().values) {
+            val sent = try {
+                api.saveListeningSession(s)
+                true
+            } catch (e: ApiException) {
+                if (e.code == 401 || e.code == 403 || e.code == 408 || e.code == 429 || e.code >= 500) false else true
+            } catch (e: IOException) {
+                false
+            }
+            if (sent) sessionStore.update { all -> if (all[s.sessionId] == s) all - s.sessionId else all }
+            else ok = false
+        }
+        ok
+    }
+
+    /** Records [session] and tries to send it now; if that can't happen, background sync retries. */
+    suspend fun recordAndPushSession(session: ListeningSession) {
+        recordSession(session)
+        if (!pushSessions()) scheduleSync(context)
+    }
+
     init {
         scope.launch { _positions.value = store.read() }
     }
@@ -208,7 +253,7 @@ class ProgressRepository(
     }
 
     suspend fun pushAll(): Boolean {
-        var ok = true
+        var ok = pushSessions()
         for (id in store.read().filterValues { it.dirty }.keys) ok = push(id) && ok
         return ok
     }

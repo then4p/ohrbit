@@ -34,7 +34,7 @@ const val API_PREFIX = "/api/v1"
  * One OkHttp client shared by the API, cover images and the audio data sources, so every request
  * carries the current access token and a 401 anywhere triggers one token refresh.
  */
-class HttpClients(private val sessions: SessionStore, activity: ServerActivity? = null) {
+class HttpClients(private val sessions: AuthSessions, activity: ServerActivity? = null) {
 
     /** Plain client for unauthenticated calls (server probing, login, refresh). */
     val plain: OkHttpClient = OkHttpClient.Builder()
@@ -52,6 +52,7 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
         .build()
 
     val authed: OkHttpClient = plain.newBuilder()
+        .addInterceptor(SignedOutInterceptor())
         .apply { activity?.let { addInterceptor(it.interceptor) } }
         .addInterceptor(AuthInterceptor())
         .authenticator(TokenRefreshAuthenticator())
@@ -72,6 +73,26 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
         }
     }
 
+    /** Set while a call's 401 stands only because the refresh couldn't reach the server. */
+    private val refreshUnreachable = ThreadLocal<Boolean>()
+
+    /**
+     * A 401 that is still there after [TokenRefreshAuthenticator] had its go means the server no
+     * longer accepts this device's sign-in: mark it, which tells the user (a notification that
+     * leads to signing in again). Not when the refresh merely failed for want of a network.
+     */
+    private inner class SignedOutInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            refreshUnreachable.set(false)
+            val response = chain.proceed(chain.request())
+            if (response.code == 401 && refreshUnreachable.get() != true) {
+                sessionForUrl(chain.request().url.toString())?.let { sessions.markNeedsReauth(it.provider) }
+            }
+            refreshUnreachable.remove()
+            return response
+        }
+    }
+
     private inner class TokenRefreshAuthenticator : Authenticator {
         private val lock = Any()
 
@@ -85,11 +106,13 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
                     return response.request.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build()
                 }
                 val refreshed = try {
-                    refreshBlocking(session)
+                    refreshWithRetries(session)
                 } catch (e: ApiException) {
                     if (e.code == 401 || e.code == 403) sessions.markNeedsReauth(session.provider)
+                    else refreshUnreachable.set(true) // the server is having trouble, not refusing us
                     return null
                 } catch (_: IOException) {
+                    refreshUnreachable.set(true)
                     return null
                 }
                 sessions.updateTokens(refreshed.first, refreshed.second, session.provider)
@@ -98,9 +121,33 @@ class HttpClients(private val sessions: SessionStore, activity: ServerActivity? 
         }
     }
 
-    /** New (access, refresh) tokens for [session], from its provider's API. */
-    private fun refreshBlocking(session: Session): Pair<String, String?> =
+    /**
+     * Refreshes, retrying a few times within seconds when the network fails. The server may have
+     * rotated the refresh token even though its answer never arrived; BookOrbit accepts the old
+     * token again only for 30 seconds before treating it as stolen and revoking the sign-in.
+     */
+    private fun refreshWithRetries(session: Session): Pair<String, String?> {
+        var last: IOException? = null
+        for (wait in refreshRetryDelaysMs) {
+            if (wait > 0) Thread.sleep(wait)
+            try {
+                return refreshBlocking(session)
+            } catch (e: ApiException) {
+                throw e
+            } catch (e: IOException) {
+                last = e
+            }
+        }
+        throw last!!
+    }
+
+    /** New (access, refresh) tokens for [session], from its provider's API. Replaceable in tests. */
+    @Volatile var refreshBlocking: (Session) -> Pair<String, String?> = { session ->
         (backendFor(session.provider) ?: throw IOException("No API for ${session.provider}")).refreshTokensBlocking(session)
+    }
+
+    /** How long to wait before each refresh attempt; see [refreshWithRetries]. Shortened in tests. */
+    @Volatile var refreshRetryDelaysMs = longArrayOf(0, 1_000, 3_000, 6_000)
 
     /** Each provider's API, for token refresh. Set once by the container (the APIs need this class first). */
     @Volatile var backendFor: (Provider) -> BackendApi? = { null }
@@ -206,6 +253,11 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
         send("PATCH", "/books/$bookId/status", """{"status":"$status"}""", kotlinx.serialization.json.JsonElement.serializer())
     }
 
+    /** A "listen" session from an Android client, which BookOrbit counts toward listening time and streaks. */
+    override suspend fun saveListeningSession(session: ListeningSession) {
+        send("POST", "/books/files/${session.fileId}/sessions", BookOrbitSessions.body(session), kotlinx.serialization.json.JsonElement.serializer())
+    }
+
     /** Clears this user's progress, listening history and read status for a book (back to unread). */
     override suspend fun resetReadingState(bookId: Int) {
         send("POST", "/books/$bookId/reset-reading-state", "{}", kotlinx.serialization.json.JsonElement.serializer())
@@ -273,4 +325,18 @@ internal suspend fun okhttp3.Call.await(): okhttp3.Response = kotlinx.coroutines
             if (!cont.isCancelled) cont.resumeWith(Result.failure(e))
         }
     })
+}
+
+/** BookOrbit's listening-session request body (pure, so it can be unit tested). */
+object BookOrbitSessions {
+    fun body(s: ListeningSession): String = kotlinx.serialization.json.buildJsonObject {
+        put("sessionId", kotlinx.serialization.json.JsonPrimitive(s.sessionId))
+        put("startedAt", kotlinx.serialization.json.JsonPrimitive(java.time.Instant.ofEpochMilli(s.startedAt).toString()))
+        put("endedAt", kotlinx.serialization.json.JsonPrimitive(java.time.Instant.ofEpochMilli(s.endedAt).toString()))
+        put("durationSeconds", kotlinx.serialization.json.JsonPrimitive(s.durationSeconds))
+        s.progressDelta?.let { put("progressDelta", kotlinx.serialization.json.JsonPrimitive(it)) }
+        s.endProgress?.let { put("endProgress", kotlinx.serialization.json.JsonPrimitive(it)) }
+        put("sessionType", kotlinx.serialization.json.JsonPrimitive("listen"))
+        put("source", kotlinx.serialization.json.JsonPrimitive("android"))
+    }.toString()
 }

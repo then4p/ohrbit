@@ -83,6 +83,9 @@ interface BackendApi {
     /** Sets this user's read status for a book ("read", "reading", "unread"). */
     suspend fun setReadStatus(bookId: Int, status: String)
 
+    /** Records time spent listening, for the server's stats and streaks. Servers without them ignore it. */
+    suspend fun saveListeningSession(session: ListeningSession) {}
+
     /** Clears this user's progress, history and read status for a book. */
     suspend fun resetReadingState(bookId: Int)
 
