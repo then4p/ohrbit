@@ -156,6 +156,67 @@ PY
   python3 -I "$(dirname "$0")/opus-tags.py" "$TMP/plain.opus" "$F" "$TMP/cover.avif" image/avif "$TMP/tags.txt"
 fi
 
+# 10. A read-along kept as three files: an M4B, an Opus of the same audio, and an EPUB 3 whose sentences
+#     are synced to narration (media overlays, as Storyteller makes them), 3 chapters x 60 s, one sentence
+#     every 10 s. The server counts the audio twice; Ohrbit plays one file and keeps all three in step.
+D="$OUT/Chien-Shiung Wu/Drei Fassungen"
+if [ ! -f "$D/Drei Fassungen.epub" ]; then
+  mkdir -p "$D"; echo "Generating: Drei Fassungen (M4B, Opus and a read-along EPUB of the same book)"
+  printf 'Kapitel %s\n' Eins Zwei Drei | metadata "Drei Fassungen" "Chien-Shiung Wu" "Narrator Nova" 60000 > "$TMP/m10.txt"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=330:duration=180:sample_rate=48000" \
+    -i "$TMP/m10.txt" -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a aac -b:a 64k -movflags +faststart -f mp4 "$D/Drei Fassungen.m4b"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=330:duration=180:sample_rate=48000" \
+    -i "$TMP/m10.txt" -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a libopus -b:a 24k "$D/Drei Fassungen.opus"
+  for i in 0 1 2; do
+    ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=330:duration=60:sample_rate=22050" -af volume=0.3 -ac 1 \
+      -c:a libmp3lame -b:a 16k "$TMP/a$i.mp3"
+  done
+  python3 -I - "$D/Drei Fassungen.epub" "$TMP" <<'PY'
+import sys, zipfile
+out, tmp = sys.argv[1:]
+chapters = ["Kapitel Eins", "Kapitel Zwei", "Kapitel Drei"]
+sentences, clip = 6, 10
+words = ["Der", "Zähler", "tickt", "leise", "im", "Labor", "und", "die", "Messung", "läuft", "weiter"]
+fmt = lambda s: "0:%02d:%02d.000" % (s // 60, s % 60)
+head = '<?xml version="1.0" encoding="utf-8"?>\n'
+D = zipfile.ZIP_DEFLATED
+with zipfile.ZipFile(out, "w") as z:
+    z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+    z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" '
+        'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" '
+        'media-type="application/oebps-package+xml"/></rootfiles></container>', compress_type=D)
+    items, spine, metas = [], [], []
+    for c, title in enumerate(chapters):
+        body = "<h1>%s</h1><p>" % title + " ".join(
+            '<span id="s%d-%d">Satz %d: %s.</span>' % (c, n, n + 1, " ".join(words[(c + n + k) % len(words)] for k in range(6)))
+            for n in range(sentences)) + "</p>"
+        z.writestr("OEBPS/c%d.xhtml" % c, head + '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<head><title>%s</title></head><body>%s</body></html>' % (title, body), compress_type=D)
+        pars = "".join('<par id="p%d-%d"><text src="c%d.xhtml#s%d-%d"/><audio src="audio/a%d.mp3" clipBegin="%s" clipEnd="%s"/></par>'
+            % (c, n, c, c, n, c, fmt(n * clip), fmt((n + 1) * clip)) for n in range(sentences))
+        z.writestr("OEBPS/c%d.smil" % c, head + '<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" '
+            'version="3.0"><body><seq id="q%d" epub:textref="c%d.xhtml">%s</seq></body></smil>' % (c, c, pars), compress_type=D)
+        z.write("%s/a%d.mp3" % (tmp, c), "OEBPS/audio/a%d.mp3" % c, compress_type=zipfile.ZIP_STORED)
+        items += ['<item id="c%d" href="c%d.xhtml" media-type="application/xhtml+xml" media-overlay="m%d"/>' % (c, c, c),
+                  '<item id="m%d" href="c%d.smil" media-type="application/smil+xml"/>' % (c, c),
+                  '<item id="a%d" href="audio/a%d.mp3" media-type="audio/mpeg"/>' % (c, c)]
+        spine.append('<itemref idref="c%d"/>' % c)
+        metas.append('<meta property="media:duration" refines="#m%d">%s</meta>' % (c, fmt(sentences * clip)))
+    toc = "".join('<li><a href="c%d.xhtml">%s</a></li>' % (i, t) for i, t in enumerate(chapters))
+    z.writestr("OEBPS/nav.xhtml", head + '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        '<head><title>Drei Fassungen</title></head><body><nav epub:type="toc"><ol>%s</ol></nav></body></html>' % toc, compress_type=D)
+    z.writestr("OEBPS/content.opf", head + '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id" '
+        'prefix="media: http://www.idpf.org/epub/vocab/overlays/#"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="id">urn:ohrbit-test:Drei-Fassungen</dc:identifier><dc:title>Drei Fassungen</dc:title>'
+        '<dc:creator>Chien-Shiung Wu</dc:creator><dc:language>de</dc:language>'
+        '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
+        '<meta property="media:duration">%s</meta>%s<meta property="media:active-class">-epub-media-overlay-active</meta>'
+        '</metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>%s</manifest>'
+        '<spine>%s</spine></package>' % (fmt(len(chapters) * sentences * clip), "".join(metas), "".join(items), "".join(spine)),
+        compress_type=D)
+PY
+fi
+
 # Series: The Orbit of Echoes (#1) and The Paper Planetarium (#2) belong to "The Orbit Cycle", so
 # the series pages and the player's series swipe have something to show. Every server reads it from
 # somewhere else, so it goes in all of them; each step is skipped once done, books made earlier included.

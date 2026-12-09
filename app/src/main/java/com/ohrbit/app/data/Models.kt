@@ -203,6 +203,12 @@ data class AudiobookManifest(
     val assets: List<ManifestAsset>,
     val chapters: List<ManifestChapter> = emptyList(),
     val totalDurationMs: Long = 0,
+    /**
+     * The server lists this book in more than one format and only the smallest is played (see
+     * [AlternativeFormats]). The server then counts the book as twice as long, so its percentage
+     * and its read-along sync are off, and Ohrbit tells it the right ones.
+     */
+    val alternativesDropped: Boolean = false,
 )
 
 @Serializable
@@ -277,6 +283,25 @@ data class PutPlaybackState(
     val operationId: String,
     val baseRevision: Int,
     val manifestRevision: String,
+    /**
+     * The book's real percentage, when the server can't work it out (a book kept in two formats).
+     * Not part of the request body: a server that needs it gets it some other way.
+     */
+    @kotlinx.serialization.Transient val bookPercent: Double? = null,
+    /** The server's id of [assetId]'s file; sent with [bookPercent]. */
+    @kotlinx.serialization.Transient val fileId: Int? = null,
+)
+
+/** Where narration of a read-along EPUB has got to: the sentence being read. */
+data class NarrationPosition(
+    /** The sentence, as `chapter.xhtml#sentence-id`. */
+    val fragment: String,
+    /** The EPUB's index of the chapter (spine item) the sentence is in. */
+    val sectionIndex: Int,
+    /** Narration time from the book's start. */
+    val seconds: Double,
+    /** 0–100. */
+    val percent: Double,
 )
 
 @Serializable

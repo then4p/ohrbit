@@ -245,8 +245,21 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
     override suspend fun playbackState(bookId: Int): PlaybackState? =
         send("GET", "/audiobooks/$bookId/playback-state", null, PlaybackState.serializer())
 
-    override suspend fun putPlaybackState(bookId: Int, state: PutPlaybackState): PlaybackState =
-        send("PUT", "/audiobooks/$bookId/playback-state", AppJson.encodeToString(PutPlaybackState.serializer(), state), PlaybackState.serializer())!!
+    override suspend fun putPlaybackState(bookId: Int, state: PutPlaybackState): PlaybackState {
+        val saved = send("PUT", "/audiobooks/$bookId/playback-state", AppJson.encodeToString(PutPlaybackState.serializer(), state), PlaybackState.serializer())!!
+        val percent = state.bookPercent ?: return saved
+        val fileId = state.fileId ?: return saved
+        if (kotlin.math.abs(saved.percentage - percent) < BookOrbitVersions.PERCENT_TOLERANCE) return saved
+        // BookOrbit counts a book kept in two formats as twice as long, so the percentage it worked
+        // out is off. This sets the right one on the same record (the one its web app and lists show).
+        send("PATCH", "/books/$bookId/audio-progress", BookOrbitVersions.audioProgressBody(percent, fileId, state.positionMs),
+            kotlinx.serialization.json.JsonElement.serializer())
+        return playbackState(bookId) ?: saved
+    }
+
+    override suspend fun saveNarrationPosition(fileId: Int, position: NarrationPosition) {
+        send("POST", "/books/files/$fileId/progress", BookOrbitVersions.narrationBody(position), kotlinx.serialization.json.JsonElement.serializer())
+    }
 
     /** Sets this user's read status for a book ("read", "reading", "unread", ...). */
     override suspend fun setReadStatus(bookId: Int, status: String) {
@@ -338,5 +351,25 @@ object BookOrbitSessions {
         s.endProgress?.let { put("endProgress", kotlinx.serialization.json.JsonPrimitive(it)) }
         put("sessionType", kotlinx.serialization.json.JsonPrimitive("listen"))
         put("source", kotlinx.serialization.json.JsonPrimitive("android"))
+    }.toString()
+}
+
+/** Request bodies for keeping every version of a book in step (pure, so they can be unit tested). */
+object BookOrbitVersions {
+    /** Differences smaller than this are rounding, not a miscounted book. */
+    const val PERCENT_TOLERANCE = 0.5
+
+    fun audioProgressBody(percent: Double, fileId: Int, positionMs: Long): String = kotlinx.serialization.json.buildJsonObject {
+        put("percentage", kotlinx.serialization.json.JsonPrimitive(percent.coerceIn(0.0, 100.0)))
+        put("currentFileId", kotlinx.serialization.json.JsonPrimitive(fileId))
+        put("positionSeconds", kotlinx.serialization.json.JsonPrimitive(positionMs.coerceAtLeast(0) / 1000.0))
+    }.toString()
+
+    fun narrationBody(p: NarrationPosition): String = kotlinx.serialization.json.buildJsonObject {
+        put("source", kotlinx.serialization.json.JsonPrimitive("narration"))
+        put("percentage", kotlinx.serialization.json.JsonPrimitive(p.percent.coerceIn(0.0, 100.0)))
+        put("positionSeconds", kotlinx.serialization.json.JsonPrimitive(p.seconds.coerceAtLeast(0.0)))
+        put("mediaOverlayFragment", kotlinx.serialization.json.JsonPrimitive(p.fragment))
+        put("mediaOverlaySectionIndex", kotlinx.serialization.json.JsonPrimitive(p.sectionIndex))
     }.toString()
 }

@@ -49,6 +49,7 @@ object AlternativeFormats {
             assets = keep.mapIndexed { i, a -> a.copy(sequence = i) },
             chapters = chapters,
             totalDurationMs = keepLength,
+            alternativesDropped = true,
         )
     }
 }

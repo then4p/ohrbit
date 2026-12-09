@@ -80,6 +80,18 @@ class ReadAlongTimeline(
     fun start(sentence: Int) = startMs[sentence]
     fun end(sentence: Int) = endMs[sentence]
 
+    /** The sentence being narrated at [ms] as a narration position, or null before the first one. */
+    fun narrationAt(ms: Long, totalMs: Long): NarrationPosition? {
+        val s = sentenceAt(ms).takeIf { it >= 0 } ?: return null
+        val section = sections.getOrNull(sectionOf[s]) ?: return null
+        return NarrationPosition(
+            fragment = "${section.href}#${ids[s]}",
+            sectionIndex = section.index,
+            seconds = ms / 1000.0,
+            percent = if (totalMs > 0) ms * 100.0 / totalMs else 0.0,
+        )
+    }
+
     /** The last sentence that has started by [ms], or -1 before the first one. */
     fun sentenceAt(ms: Long): Int {
         var lo = 0

@@ -83,6 +83,12 @@ interface BackendApi {
     /** Sets this user's read status for a book ("read", "reading", "unread"). */
     suspend fun setReadStatus(bookId: Int, status: String)
 
+    /**
+     * Moves a read-along EPUB's narration marker (and with it the text position, never backwards).
+     * Only needed where the server can't do it from the audio position itself.
+     */
+    suspend fun saveNarrationPosition(fileId: Int, position: NarrationPosition) {}
+
     /** Records time spent listening, for the server's stats and streaks. Servers without them ignore it. */
     suspend fun saveListeningSession(session: ListeningSession) {}
 

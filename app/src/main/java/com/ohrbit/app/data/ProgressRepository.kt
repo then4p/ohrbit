@@ -81,6 +81,12 @@ class ProgressRepository(
     private val account: () -> String? = { null },
 ) {
     private val dir = dir
+
+    /**
+     * Called after a position of a book kept in two formats reached the server, to move the book's
+     * other versions (its read-along EPUB) along with it.
+     */
+    @Volatile var onVersionsPushed: (suspend (bookId: Int, position: LocalPosition, manifest: AudiobookManifest) -> Unit)? = null
     private val store = JsonFileStore(
         File(dir, "positions.json"),
         MapSerializer(Int.serializer(), LocalPosition.serializer()),
@@ -232,13 +238,21 @@ class ProgressRepository(
         val p = local(bookId) ?: return true
         if (!p.dirty) return true
         var base = p.serverRevision
+        // A book kept in two formats: the server can't tell how far along it is, so it's told.
+        val manifest = library.cachedManifest(bookId)?.takeIf { it.alternativesDropped && it.revision == p.manifestRevision }
+        val percent = manifest?.let { p.fraction * 100.0 }
+        val fileId = manifest?.assets?.firstOrNull { it.assetId == p.assetId }?.fileId
         repeat(3) {
             try {
                 val saved = api.putPlaybackState(
                     bookId,
-                    PutPlaybackState(p.assetId, p.positionMs, Instant.ofEpochMilli(p.capturedAt).toString(), p.operationId, base, p.manifestRevision),
+                    PutPlaybackState(
+                        p.assetId, p.positionMs, Instant.ofEpochMilli(p.capturedAt).toString(), p.operationId, base, p.manifestRevision,
+                        bookPercent = percent.takeIf { fileId != null }, fileId = fileId,
+                    ),
                 )
                 markPushed(bookId, p, saved.revision)
+                if (manifest != null) runCatching { onVersionsPushed?.invoke(bookId, p, manifest) }
                 return true
             } catch (e: ApiException) {
                 when (e.code) {

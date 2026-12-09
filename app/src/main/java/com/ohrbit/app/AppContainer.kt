@@ -97,6 +97,16 @@ class ProviderSpace internal constructor(
         sessions.sessionFor(provider)?.accountKey()
     }
     val readAlong = ReadAlongRepository(File(filesRoot, "readalong"), api, library, scope)
+
+    init {
+        // A book kept in two formats: the server can't move its read-along EPUB from the audio
+        // position (it counts the audio twice), so the sentence being narrated is sent directly.
+        progress.onVersionsPushed = { bookId, p, manifest ->
+            val book = readAlong.open(bookId, manifest.totalDurationMs, manifest.chapters)
+            val at = book?.timeline?.narrationAt(p.globalMs, p.totalMs)
+            if (book != null && at != null) api.saveNarrationPosition(book.fileId, at)
+        }
+    }
     val caches = MediaCaches(File(filesRoot, "media"), database, http.authed, settings.current.streamCacheMb * 1024L * 1024L)
     val downloads = DownloadTracker(
         app, caches, scope, settings.current.downloadOnWifiOnly,

@@ -110,7 +110,7 @@ class GrimmoryServerTest {
 
         val page = c.api.queryBooks(BookQuery(sort = listOf(SortSpec("title", "asc")), pagination = Pagination(0, 50)))
         val titles = page.items.map { it.title }
-        assertEquals("only audiobooks, not the EPUBs next to them: $titles", 8, page.total)
+        assertEquals("only audiobooks, not the EPUBs next to them: $titles", 9, page.total)
         assertEquals(titles.sortedBy { it?.lowercase() }, titles)
 
         // Covers: uploaded for The Orbit of Echoes by the test server's bootstrap, none for Signals in the Fog.

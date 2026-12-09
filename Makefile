@@ -19,7 +19,7 @@
 #   make emulator-down  shut the emulator down
 #   make screenshot     save a screenshot of the emulator to screenshots/<time>.png (or SHOT=path.png)
 #   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
-#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest
+#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.TwoFormatsServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
 # Audiobookshelf and Grimmory work the same way (emulator addresses 10.0.2.2:13378 and 10.0.2.2:6060).
