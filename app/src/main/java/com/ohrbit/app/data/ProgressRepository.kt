@@ -77,7 +77,10 @@ class ProgressRepository(
     private val api: BackendApi,
     private val library: LibraryRepository,
     scope: CoroutineScope,
+    /** The signed-in account ([Session.accountKey]), or null when signed out. */
+    private val account: () -> String? = { null },
 ) {
+    private val dir = dir
     private val store = JsonFileStore(
         File(dir, "positions.json"),
         MapSerializer(Int.serializer(), LocalPosition.serializer()),
@@ -87,22 +90,44 @@ class ProgressRepository(
     val positions: StateFlow<Map<Int, LocalPosition>> = _positions.asStateFlow()
     private val pushLock = Mutex()
 
-    /** Listening sessions not yet accepted by the server (kept through sign-outs and offline spells). */
-    private val sessionStore = JsonFileStore(
-        File(dir, "sessions.json"),
-        MapSerializer(String.serializer(), ListeningSession.serializer()),
-    ) { emptyMap() }
+    /**
+     * Listening sessions not yet accepted by the server, one file per account. They stay through
+     * offline spells and sign-outs, and are sent when that account is signed in again.
+     */
+    private val sessionStores = java.util.concurrent.ConcurrentHashMap<String, JsonFileStore<Map<String, ListeningSession>>>()
     private val sessionLock = Mutex()
 
-    /** Saves a listening session, or a longer checkpoint of one, to be sent with [pushSessions]. */
+    private fun sessionStore(account: String) = sessionStores.getOrPut(account) {
+        JsonFileStore(File(dir, "sessions/$account.json"), MapSerializer(String.serializer(), ListeningSession.serializer())) { emptyMap() }
+    }
+
+    /** The signed-in account's sessions; null when signed out. Takes over 0.10.1's single file. */
+    private suspend fun currentSessions(): JsonFileStore<Map<String, ListeningSession>>? {
+        val store = sessionStore(account() ?: return null)
+        val legacy = File(dir, "sessions.json")
+        if (legacy.exists()) {
+            val old = runCatching { AppJson.decodeFromString(MapSerializer(String.serializer(), ListeningSession.serializer()), legacy.readText()) }
+                .getOrDefault(emptyMap())
+            store.update { it + old.filterKeys { k -> k !in it } }
+            legacy.delete()
+        }
+        return store
+    }
+
+    /**
+     * Saves a listening session, or a longer checkpoint of one, under the signed-in account, to be
+     * sent with [pushSessions]. Dropped when no one is signed in: it couldn't be credited to anyone.
+     */
     suspend fun recordSession(session: ListeningSession) {
-        sessionStore.update { all ->
+        val store = currentSessions() ?: return
+        store.update { all ->
             val known = all[session.sessionId]
             if (known != null && known.durationSeconds >= session.durationSeconds) all else all + (session.sessionId to session)
         }
     }
 
-    suspend fun pendingSessions(): List<ListeningSession> = sessionStore.read().values.toList()
+    /** The signed-in account's sessions still waiting to be sent. */
+    suspend fun pendingSessions(): List<ListeningSession> = currentSessions()?.read()?.values?.toList().orEmpty()
 
     /**
      * Sends the saved listening sessions. Returns false if some have to wait (offline, or signed
@@ -110,6 +135,7 @@ class ProgressRepository(
      * example because its file is gone, is dropped.
      */
     suspend fun pushSessions(): Boolean = sessionLock.withLock {
+        val sessionStore = currentSessions() ?: return@withLock false
         var ok = true
         for (s in sessionStore.read().values) {
             val sent = try {

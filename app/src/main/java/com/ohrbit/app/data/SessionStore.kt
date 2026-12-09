@@ -32,6 +32,16 @@ data class Session(
  *
  * BookOrbit keeps the keys it had before providers existed, so existing sign-ins carry over.
  */
+/**
+ * Names this sign-in's account (server and user) for files kept per account, such as listening
+ * sessions waiting to be sent. Stable across sign-ins; contains no readable personal data.
+ */
+fun Session.accountKey(): String {
+    val id = "${baseUrl.trimEnd('/').lowercase()}|${username.lowercase()}"
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
+    return digest.take(12).joinToString("") { "%02x".format(it) }
+}
+
 /** What the HTTP layer needs from the stored sign-ins (an interface, so it can be tested off-device). */
 interface AuthSessions {
     /** The shown provider's sign-in. */

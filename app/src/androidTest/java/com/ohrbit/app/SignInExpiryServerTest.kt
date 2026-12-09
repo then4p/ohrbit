@@ -69,7 +69,12 @@ class SignInExpiryServerTest {
         assertTrue("the user is told, with a way to sign in again", eventually { signInPromptShown() })
         assertEquals("kept on the device", listOf(listened.sessionId), c.progress.pendingSessions().map { it.sessionId })
 
+        // Signing out keeps them for this account; nothing is pending while no one is signed in.
+        c.signOut()
+        assertTrue(c.progress.pendingSessions().isEmpty())
+
         c.signIn(Provider.BookOrbit, server, user, password)
+        assertEquals("back once the same account signs in", listOf(listened.sessionId), c.progress.pendingSessions().map { it.sessionId })
         assertFalse(c.sessions.needsReauthFor(Provider.BookOrbit))
         assertTrue("prompt gone once signed in", eventually { !signInPromptShown() })
 

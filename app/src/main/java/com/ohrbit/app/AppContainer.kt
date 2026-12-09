@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 import com.ohrbit.app.data.HttpClients
 import com.ohrbit.app.data.LibraryRepository
 import com.ohrbit.app.data.ProgressRepository
+import com.ohrbit.app.data.accountKey
 import com.ohrbit.app.data.ReadAlongRepository
 import com.ohrbit.app.data.ServerProbe
 import com.ohrbit.app.data.SessionStore
@@ -92,7 +93,9 @@ class ProviderSpace internal constructor(
 
     val api: BackendApi = ProviderRegistry.createApi(provider, http, sessions, filesRoot)
     val library = LibraryRepository(File(filesRoot, "library"), api, scope)
-    val progress = ProgressRepository(app, File(filesRoot, "progress"), api, library, scope)
+    val progress = ProgressRepository(app, File(filesRoot, "progress"), api, library, scope) {
+        sessions.sessionFor(provider)?.accountKey()
+    }
     val readAlong = ReadAlongRepository(File(filesRoot, "readalong"), api, library, scope)
     val caches = MediaCaches(File(filesRoot, "media"), database, http.authed, settings.current.streamCacheMb * 1024L * 1024L)
     val downloads = DownloadTracker(
@@ -209,12 +212,18 @@ class AppContainer(private val app: Application) {
         if (result.isDefaultPassword) return result
         sessions.save(result.session)
         switchProvider(provider)
+        // Listening sessions this account recorded before it was last signed out can go now.
+        ProgressRepository.scheduleSync(app)
         return result
     }
 
     /** Signs out of the shown provider only, clearing its catalogue, progress and stream cache. Downloads stay. */
     suspend fun signOut() {
         val space = active
+        // Close the session being listened to and send what this account has waiting; whatever
+        // can't go now stays on the device for the next time this account signs in.
+        playback.finishListening()
+        runCatching { space.progress.pushSessions() }
         playback.reset()
         space.api.logout()
         sessions.clear(space.provider)

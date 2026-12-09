@@ -315,7 +315,15 @@ class PlaybackCoordinator(
     }
 
     /** Called on sign-out: stops and forgets the provider's last book. */
+    /** Ends the open listening session and saves it before returning (used before signing out). */
+    suspend fun finishListening() {
+        val l = loaded
+        val p = exo
+        listening.stopped(if (l != null && p != null) percentOf(l, p) else null)?.let { progress.recordSession(it) }
+    }
+
     fun reset() {
+        closeSession()
         stop()
         prefs.edit { remove(KEY_LAST_BOOK) }
     }
