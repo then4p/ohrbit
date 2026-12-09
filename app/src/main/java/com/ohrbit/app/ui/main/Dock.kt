@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,13 +84,49 @@ fun Dock(
     onToggle: () -> Unit,
     /** On a tablet: with no book in it, the bar shrinks around its tabs. */
     compact: Boolean = false,
+    /** A phone held sideways: the bar keeps to a phone's width, at the right, out of the pages' way. */
+    sideways: Boolean = false,
 ) {
-    if (np == null) { DockBar(tabs, selected, onSelect, null, onOpenPlayer, onToggle, compact); return }
+    if (np == null) { DockBar(tabs, selected, onSelect, null, onOpenPlayer, onToggle, compact, sideways); return }
     val c = appContainer()
     val card = remember(np.bookId) { c.library.cachedCard(np.bookId) }
     CoverThemed(np.bookId, card?.hasCover ?: np.hasCover, card?.coverVersion) {
-        DockBar(tabs, selected, onSelect, np, onOpenPlayer, onToggle, compact)
+        DockBar(tabs, selected, onSelect, np, onOpenPlayer, onToggle, compact, sideways)
     }
+}
+
+/**
+ * The [Dock], reading the playback state itself: it changes twice a second while a book plays,
+ * and read here only the bar is recomposed, not the screen around it. [show] false leaves the
+ * book out (the tablet's player is beside the bar already).
+ */
+@Composable
+fun NowPlayingDock(
+    state: androidx.compose.runtime.State<NowPlaying?>,
+    show: Boolean,
+    tabs: List<DockTab>,
+    selected: Int?,
+    onSelect: (Int) -> Unit,
+    onOpenPlayer: () -> Unit,
+    onToggle: () -> Unit,
+    compact: Boolean = false,
+    sideways: Boolean = false,
+) {
+    // The bar shows the position only as its ring (and the minutes left), so it follows it in
+    // steps of a thousandth of the book (1–30 s): a long book's ring would otherwise be redrawn
+    // twice a second without visibly moving. The read-ahead figure isn't shown here at all.
+    val np by androidx.compose.runtime.remember(state) {
+        androidx.compose.runtime.derivedStateOf {
+            state.value?.let { it.copy(positionMs = dockStep(it.positionMs, it.durationMs), cachedAheadMs = 0) }
+        }
+    }
+    Dock(tabs, selected, onSelect, if (show) np else null, onOpenPlayer, onToggle, compact, sideways)
+}
+
+/** [positionMs] rounded down to the dock's step for a book of [durationMs]. */
+internal fun dockStep(positionMs: Long, durationMs: Long): Long {
+    val step = (durationMs / 1000).coerceIn(1_000, 30_000)
+    return positionMs - positionMs.mod(step)
 }
 
 @Composable
@@ -101,6 +138,7 @@ private fun DockBar(
     onOpenPlayer: () -> Unit,
     onToggle: () -> Unit,
     compact: Boolean,
+    sideways: Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
     val shrunk = compact && np == null
@@ -108,14 +146,15 @@ private fun DockBar(
         Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (sideways) Alignment.CenterEnd else Alignment.Center,
     ) {
         Surface(
             shape = RoundedCornerShape(36.dp),
             color = scheme.surfaceContainerHigh,
             contentColor = scheme.onSurface,
             shadowElevation = 6.dp,
-            modifier = (if (shrunk) Modifier else Modifier.fillMaxWidth()).height(72.dp)
+            // The cap comes first: after fillMaxWidth it couldn't narrow the bar any more.
+            modifier = (if (sideways) Modifier.widthIn(max = 560.dp) else Modifier).then(if (shrunk) Modifier else Modifier.fillMaxWidth()).height(72.dp)
                 .then(
                     if (np == null) Modifier
                     else Modifier.pointerInput(Unit) {

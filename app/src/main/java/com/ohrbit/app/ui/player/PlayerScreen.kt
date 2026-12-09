@@ -54,7 +54,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -258,116 +261,156 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                     )
                 )
             }
-            Column(
-                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onCollapse) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize player", Modifier.size(30.dp)) }
-                    Text(
-                        if (np.chapters.size > 1 && np.chapterIndex >= 0) "Chapter ${np.chapterIndex + 1} of ${np.chapters.size}" else "",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = scheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
+            // Three shapes: the tall phone player; a short pane (a phone held sideways, the player
+            // beside the pages), where a small cover sits beside the title; and a wide, short screen
+            // (the full-screen player on a phone held sideways), with the cover beside the controls.
+            // In a pane at the right, the left side's insets (a camera cutout, say) are the pages' to keep clear.
+            val insets = if (LocalSheetsInPane.current) WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End) else WindowInsets.safeDrawing
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
+                val split = maxWidth >= 600.dp && maxWidth > maxHeight
+                val compact = !split && maxHeight < 560.dp
+                val topBar: @Composable () -> Unit = {
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onCollapse) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize player", Modifier.size(30.dp)) }
+                        Text(
+                            if (np.chapters.size > 1 && np.chapterIndex >= 0) "Chapter ${np.chapterIndex + 1} of ${np.chapters.size}" else "",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Read along: shown only for books with a synced EPUB. An empty slot otherwise
+                        // balances the collapse button so the title stays centred.
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            androidx.compose.animation.AnimatedVisibility(visible = readAlong != null, enter = fadeIn() + scaleIn(initialScale = 0.6f), exit = fadeOut() + scaleOut(targetScale = 0.6f)) {
+                                FilledTonalIconToggleButton(
+                                    checked = showText,
+                                    onCheckedChange = { showText = it },
+                                    colors = IconButtonDefaults.filledTonalIconToggleButtonColors(containerColor = Color.Transparent),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.MenuBook, if (showText) "Hide text" else "Read along")
+                                }
+                            }
+                        }
+                    }
+                }
+                val cover: @Composable (Modifier) -> Unit = { m ->
+                    BookCover(
+                        np.bookId, np.title, card?.hasCover ?: np.hasCover, card?.coverVersion,
+                        m.aspectRatio(1f).shadow(if (compact) 12.dp else 24.dp, RoundedCornerShape(if (compact) 16.dp else 28.dp), clip = false),
+                        RoundedCornerShape(if (compact) 16.dp else 28.dp), thumbnail = compact, titleSize = if (compact) 12.dp else 22.dp, downloadBadge = false,
                     )
-                    // Read along: shown only for books with a synced EPUB. An empty slot otherwise
-                    // balances the collapse button so the title stays centred.
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        androidx.compose.animation.AnimatedVisibility(visible = readAlong != null, enter = fadeIn() + scaleIn(initialScale = 0.6f), exit = fadeOut() + scaleOut(targetScale = 0.6f)) {
-                            FilledTonalIconToggleButton(
-                                checked = showText,
-                                onCheckedChange = { showText = it },
-                                colors = IconButtonDefaults.filledTonalIconToggleButtonColors(containerColor = Color.Transparent),
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.MenuBook, if (showText) "Hide text" else "Read along")
+                }
+                val titles: @Composable (Modifier) -> Unit = { m ->
+                    Column(m) {
+                        Text(np.title, style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            np.chapterTitle?.takeIf { np.chapters.size > 1 } ?: np.author,
+                            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                // The text replaces the cover (and, below, its title) while reading along.
+                val coverOrText: @Composable (Modifier, @Composable () -> Unit) -> Unit = { m, art ->
+                    AnimatedContent(
+                        targetState = readAlong?.takeIf { showText },
+                        transitionSpec = {
+                            (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.94f)) togetherWith
+                                (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.defaultSpatialSpec(), targetScale = 0.94f))
+                        },
+                        contentKey = { it != null },
+                        label = "readAlong",
+                        modifier = m,
+                    ) { book ->
+                        if (book != null) ReadAlongView(book, np, Modifier.fillMaxSize().padding(top = 8.dp))
+                        else art()
+                    }
+                }
+                val seekAndControls: @Composable () -> Unit = {
+                    ScrubBar(
+                        fraction = scrubFraction ?: toBar(np.positionMs),
+                        cachedFraction = toBar(np.positionMs + np.cachedAheadMs),
+                        onScrub = { scrubFraction = it },
+                        onSeek = { f -> scrubFraction = null; c.playback.seekToGlobal(toTime(f)) },
+                        label = when {
+                            zoom != null -> when {
+                                timeWindow != null -> "Position in book, zoomed on ${settings.seekWindowMin} minutes around you"
+                                hasChapters -> "Position in book, zoomed on this chapter"
+                                else -> "Position in book, zoomed on this hour"
+                            }
+                            wholeBook -> "Position in book"
+                            else -> "Position in chapter"
+                        },
+                        marks = chapterMarks,
+                        playing = np.isPlaying && !np.isBuffering,
+                        zone = zoom?.let { it.zoneStart..it.zoneEnd },
+                    )
+                    if (zoom != null) {
+                        ZoomedClock(zoom, shownTime, scrubFraction, statusIsProblem = np.error != null || np.waitingForNetwork) { StatusLine(np, showSaved, Modifier) }
+                    } else {
+                        Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                            Text(formatClock(shownTime - chStart), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                            Spacer(Modifier.weight(1f))
+                            StatusLine(np, showSaved, Modifier.weight(3f))
+                            Spacer(Modifier.weight(1f))
+                            Text("-" + formatClock(chStart + chLen - shownTime), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(if (compact || split) 8.dp else 16.dp))
+
+                    Controls(np, settings.skipBackSec, settings.skipForwardSec, small = compact || split)
+
+                    Spacer(Modifier.height(if (compact || split) 4.dp else 20.dp))
+                    // Three equal cells, each button centred in its own: the sleep timer stays exactly under
+                    // the play button however wide the speed label or its own countdown gets.
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            TextButton(onClick = { sheet = Sheet.Speed }) {
+                                Text("%s×".format(trimSpeed(np.speed)), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            SleepButton(np.sleepTimer) { sheet = Sheet.Sleep }
+                        }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            IconButton(onClick = { sheet = Sheet.Chapters }, enabled = np.chapters.size > 1) {
+                                Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Chapters")
                             }
                         }
                     }
                 }
 
-                AnimatedContent(
-                    targetState = readAlong?.takeIf { showText },
-                    transitionSpec = {
-                        (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.94f)) togetherWith
-                            (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.defaultSpatialSpec(), targetScale = 0.94f))
-                    },
-                    contentKey = { it != null },
-                    label = "readAlong",
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) { book ->
-                    if (book != null) ReadAlongView(book, np, Modifier.fillMaxSize().padding(top = 8.dp))
-                    else Column(Modifier.fillMaxSize()) {
-                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            val side = minOf(maxWidth * 0.82f, maxHeight, 340.dp)
-                            BookCover(
-                                np.bookId, np.title, card?.hasCover ?: np.hasCover, card?.coverVersion,
-                                Modifier.size(side).padding(vertical = 16.dp).aspectRatio(1f).shadow(24.dp, RoundedCornerShape(28.dp), clip = false),
-                                RoundedCornerShape(28.dp), thumbnail = false, titleSize = 22.dp, downloadBadge = false,
-                            )
+                if (split) {
+                    Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                        coverOrText(Modifier.weight(0.9f).fillMaxHeight().padding(vertical = 16.dp)) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { cover(Modifier.fillMaxSize()) }
                         }
-
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(np.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                np.chapterTitle?.takeIf { np.chapters.size > 1 } ?: np.author,
-                                style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                        Column(Modifier.weight(1.1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
+                            topBar()
+                            titles(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp))
+                            seekAndControls()
                         }
                     }
-                }
-                Spacer(Modifier.height(20.dp))
-
-                ScrubBar(
-                    fraction = scrubFraction ?: toBar(np.positionMs),
-                    cachedFraction = toBar(np.positionMs + np.cachedAheadMs),
-                    onScrub = { scrubFraction = it },
-                    onSeek = { f -> scrubFraction = null; c.playback.seekToGlobal(toTime(f)) },
-                    label = when {
-                        zoom != null -> when {
-                            timeWindow != null -> "Position in book, zoomed on ${settings.seekWindowMin} minutes around you"
-                            hasChapters -> "Position in book, zoomed on this chapter"
-                            else -> "Position in book, zoomed on this hour"
-                        }
-                        wholeBook -> "Position in book"
-                        else -> "Position in chapter"
-                    },
-                    marks = chapterMarks,
-                    playing = np.isPlaying && !np.isBuffering,
-                    zone = zoom?.let { it.zoneStart..it.zoneEnd },
-                )
-                if (zoom != null) {
-                    ZoomedClock(zoom, shownTime, scrubFraction, statusIsProblem = np.error != null || np.waitingForNetwork) { StatusLine(np, showSaved, Modifier) }
                 } else {
-                    Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                        Text(formatClock(shownTime - chStart), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                        Spacer(Modifier.weight(1f))
-                        StatusLine(np, showSaved, Modifier.weight(3f))
-                        Spacer(Modifier.weight(1f))
-                        Text("-" + formatClock(chStart + chLen - shownTime), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-
-                Controls(np, settings.skipBackSec, settings.skipForwardSec)
-
-                Spacer(Modifier.height(20.dp))
-                // Three equal cells, each button centred in its own: the sleep timer stays exactly under
-                // the play button however wide the speed label or its own countdown gets.
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        TextButton(onClick = { sheet = Sheet.Speed }) {
-                            Text("%s×".format(trimSpeed(np.speed)), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Column(Modifier.fillMaxSize().padding(horizontal = if (compact) 20.dp else 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        topBar()
+                        coverOrText(Modifier.weight(1f).fillMaxWidth()) {
+                            if (compact) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                                cover(Modifier.size(88.dp))
+                                Spacer(Modifier.width(16.dp))
+                                titles(Modifier.weight(1f))
+                            } else Column(Modifier.fillMaxSize()) {
+                                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    val side = minOf(maxWidth * 0.82f, maxHeight, 340.dp)
+                                    cover(Modifier.size(side).padding(vertical = 16.dp))
+                                }
+                                titles(Modifier.fillMaxWidth())
+                            }
                         }
-                    }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        SleepButton(np.sleepTimer) { sheet = Sheet.Sleep }
-                    }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        IconButton(onClick = { sheet = Sheet.Chapters }, enabled = np.chapters.size > 1) {
-                            Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Chapters")
-                        }
+                        Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
+                        seekAndControls()
                     }
                 }
             }
@@ -492,14 +535,14 @@ private fun StatusLine(np: NowPlaying, showSaved: Boolean, modifier: Modifier) {
 }
 
 @Composable
-private fun Controls(np: NowPlaying, backSec: Int, forwardSec: Int) {
+private fun Controls(np: NowPlaying, backSec: Int, forwardSec: Int, small: Boolean = false) {
     val c = appContainer()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = c.playback::previousChapter, enabled = np.chapters.size > 1, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Rounded.SkipPrevious, "Previous chapter", Modifier.size(30.dp))
         }
         KickButton(c.playback::skipBack, direction = -1f) { Icon(replayIcon(backSec), "Back $backSec seconds", Modifier.size(34.dp)) }
-        PlayPauseButton(np.isPlaying, np.isBuffering || np.isLoading, onClick = c.playback::togglePlayPause)
+        PlayPauseButton(np.isPlaying, np.isBuffering || np.isLoading, onClick = c.playback::togglePlayPause, size = if (small) 72.dp else 96.dp)
         KickButton(c.playback::skipForward, direction = 1f) { Icon(forwardIcon(forwardSec), "Forward $forwardSec seconds", Modifier.size(34.dp)) }
         IconButton(onClick = c.playback::nextChapter, enabled = np.chapters.size > 1 && np.chapterIndex < np.chapters.lastIndex, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Rounded.SkipNext, "Next chapter", Modifier.size(30.dp))
@@ -529,20 +572,20 @@ fun forwardIcon(sec: Int): ImageVector = when (sec) { 5 -> Icons.Rounded.Forward
 
 /** The big button morphs from a circle (paused) to a rounded square (playing), Material 3 Expressive style. */
 @Composable
-private fun PlayPauseButton(playing: Boolean, busy: Boolean, onClick: () -> Unit) {
-    val corner by animateDpAsState(if (playing) 28.dp else 48.dp, spring(dampingRatio = 0.6f, stiffness = 500f), label = "corner")
+private fun PlayPauseButton(playing: Boolean, busy: Boolean, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 96.dp) {
+    val corner by animateDpAsState(if (playing) size * 0.29f else size / 2, spring(dampingRatio = 0.6f, stiffness = 500f), label = "corner")
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(corner),
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier.size(96.dp).semantics { contentDescription = if (playing) "Pause" else "Play" },
+        modifier = Modifier.size(size).semantics { contentDescription = if (playing) "Pause" else "Play" },
     ) {
         Box(contentAlignment = Alignment.Center) {
             // While buffering, the icon gives way to the morphing Material loading indicator.
             AnimatedContent(busy, transitionSpec = { fadeIn() + scaleIn(initialScale = 0.6f) togetherWith fadeOut() + scaleOut(targetScale = 0.6f) }, label = "busy") { b ->
-                if (b) LoadingIndicator(Modifier.size(56.dp), color = MaterialTheme.colorScheme.onPrimary)
-                else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(44.dp))
+                if (b) LoadingIndicator(Modifier.size(size * 0.58f), color = MaterialTheme.colorScheme.onPrimary)
+                else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(size * 0.46f))
             }
         }
     }

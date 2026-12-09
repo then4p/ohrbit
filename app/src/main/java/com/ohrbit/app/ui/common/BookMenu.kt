@@ -85,7 +85,7 @@ fun BookMenuSheet(
             }
         }
         val listened = card.isFinished
-        val np = appContainer().playback.state.collectAsStateWithLifecycle().value
+        val np = rememberPlayingBook().value
         val position = appContainer().progress.positions.collectAsStateWithLifecycle().value[card.id]
         val started = np?.bookId == card.id || (position?.fraction ?: 0f) > 0f || (card.readingProgress ?: 0.0) > 0.0
         val playingThis = np?.bookId == card.id && np.isPlaying

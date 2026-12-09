@@ -82,12 +82,25 @@ class DownloadTracker(
 
     init {
         manager.addListener(object : DownloadManager.Listener {
-            override fun onInitialized(downloadManager: DownloadManager) = refresh()
+            override fun onInitialized(downloadManager: DownloadManager) { refresh(); resumeIfPending() }
             override fun onDownloadChanged(downloadManager: DownloadManager, download: Download, finalException: Exception?) = refresh()
             override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) = refresh()
             override fun onRequirementsStateChanged(downloadManager: DownloadManager, requirements: Requirements, notMetRequirements: Int) = refresh()
         })
         refresh()
+    }
+
+    /**
+     * Restarts unfinished downloads. Media3's DownloadManager starts out paused and only its
+     * service resumes it, so after the process died mid-download (the system reclaiming memory,
+     * an update) nothing would start it again until another book was downloaded or removed: the
+     * download sat at its last percentage. Starting the service is refused while the app is in
+     * the background, so the activity calls this again each time it comes to the front.
+     */
+    fun resumeIfPending() {
+        if (!manager.isInitialized || manager.currentDownloads.isEmpty()) return
+        runCatching { DownloadService.start(context, service) }
+            .onFailure { android.util.Log.i("Downloads", "Can't resume downloads from the background yet", it) }
     }
 
     fun setWifiOnly(wifiOnly: Boolean) {
@@ -154,8 +167,10 @@ class DownloadTracker(
             bookId to BookDownload(bookId, state, done, total, waitingForWifi = notMet and Requirements.NETWORK_UNMETERED != 0 && state != BookDownload.State.Completed)
         }.toMap()
         pruneReadAhead(grouped)
-        // Progress isn't pushed by DownloadManager; poll while anything is in flight.
-        val inFlight = _books.value.values.any { it.state == BookDownload.State.Downloading || it.state == BookDownload.State.Queued }
+        // Progress isn't pushed by DownloadManager; poll while a file is downloading. Queued files
+        // (waiting their turn, or for Wi-Fi) don't change until the manager reports it, which
+        // refreshes anyway, so they're not polled for hours.
+        val inFlight = _books.value.values.any { it.state == BookDownload.State.Downloading }
         if (inFlight && ticker?.isActive != true) {
             ticker = scope.launch {
                 while (isActive) { delay(700); refresh() }

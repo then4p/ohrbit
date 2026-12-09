@@ -13,6 +13,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -58,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,7 +139,10 @@ fun BookScreen(
     val vm: BookViewModel = viewModel(key = "book-$bookId") { BookViewModel(c, bookId) }
     val state by vm.state.collectAsStateWithLifecycle()
     val positions by c.progress.positions.collectAsStateWithLifecycle()
-    val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
+    // The position changes twice a second while this book plays: only the parts that show it
+    // read it (see globalPos), so the rest of the page isn't recomposed with every tick.
+    val nowPlayingState = c.playback.state.collectAsStateWithLifecycle()
+    val nowPlaying by com.ohrbit.app.ui.common.rememberPlayingBook()
     val downloads by c.downloads.books.collectAsStateWithLifecycle()
     var confirmRemove by remember { mutableStateOf(false) }
 
@@ -150,11 +156,16 @@ fun BookScreen(
     val local = positions[bookId]
     val isCurrent = nowPlaying?.bookId == bookId
     val isPlaying = isCurrent && nowPlaying?.isPlaying == true
-    val globalPos = if (isCurrent) nowPlaying!!.positionMs else local?.globalMs ?: 0L
+    fun globalPos(): Long = nowPlayingState.value?.takeIf { it.bookId == bookId }?.positionMs ?: local?.globalMs ?: 0L
     val progress = state.card?.let { progressOf(it, local) } ?: local?.fraction
     var chaptersOpen by rememberSaveable(bookId) { mutableStateOf(false) }
-    val finished = state.card?.isFinished == true || (timeline != null && globalPos >= timeline.totalMs - 5_000 && globalPos > 0)
-    val currentChapter = timeline?.chapterIndexAt(globalPos) ?: -1
+    val cardFinished = state.card?.isFinished == true
+    val finished by remember(cardFinished, timeline, local) {
+        derivedStateOf { cardFinished || (timeline != null && globalPos().let { it >= timeline.totalMs - 5_000 && it > 0 }) }
+    }
+    val currentChapter by remember(timeline, local) { derivedStateOf { timeline?.chapterIndexAt(globalPos()) ?: -1 } }
+    // Shown in minutes, so it changes about once a minute.
+    val timeLeft by remember(timeline, local) { derivedStateOf { timeline?.let { formatDuration((it.totalMs - globalPos()).coerceAtLeast(0)) } } }
     val download = downloads[bookId]
 
     // The player sits to the right of the playing book's page: swiping left brings it back.
@@ -178,29 +189,52 @@ fun BookScreen(
             actions = { com.ohrbit.app.ui.home.AccountButton(navigator.openSettings) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
         )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        // Held sideways the page is short: the cover goes beside the details (or, in a narrow
+        // pane, a small one beside the title) instead of filling the screen above them.
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val short = maxHeight < 560.dp && maxWidth > maxHeight
+        val split = short && maxWidth >= 600.dp
+        val coverSide = minOf(maxHeight - 32.dp, 280.dp)
+        val cover: @Composable (Modifier) -> Unit = { m ->
+            BookCover(
+                bookId, title, hasCover, coverVersion,
+                m.aspectRatio(1f).shadow(12.dp, RoundedCornerShape(20.dp)),
+                RoundedCornerShape(20.dp), thumbnail = false, titleSize = 18.dp, finished = finished, downloadBadge = false,
+            )
+        }
+        val details: @Composable (Boolean) -> Unit = { centred ->
+            val align = if (centred) TextAlign.Center else TextAlign.Start
+            Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = align)
+            state.detail?.subtitle?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = align)
+            }
+            Spacer(Modifier.height(6.dp))
+            if (authors.isNotBlank()) Text(authors, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, textAlign = align)
+            if (narrators != null) Text("Narrated by $narrators", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = align)
+            Spacer(Modifier.height(if (short) 8.dp else 12.dp))
+            val facts = buildList {
+                timeline?.let { add(formatDuration(it.totalMs)) }
+                timeline?.chapters?.size?.takeIf { it > 1 }?.let { add("$it chapters") }
+                state.detail?.publishedYear?.let { add(it.toString()) }
+            }
+            if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(Modifier.fillMaxSize()) {
+        if (split) cover(Modifier.padding(start = 24.dp, top = 8.dp).size(coverSide))
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    BookCover(
-                        bookId, title, hasCover, coverVersion,
-                        Modifier.widthIn(max = 260.dp).fillMaxWidth(0.66f).aspectRatio(1f).shadow(12.dp, RoundedCornerShape(20.dp)),
-                        RoundedCornerShape(20.dp), thumbnail = false, titleSize = 18.dp, finished = finished, downloadBadge = false,
-                    )
-                    Spacer(Modifier.height(24.dp))
-                    Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-                    state.detail?.subtitle?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                when {
+                    split -> Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) { details(false) }
+                    short -> Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                        cover(Modifier.size(112.dp))
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) { details(false) }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    if (authors.isNotBlank()) Text(authors, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
-                    if (narrators != null) Text("Narrated by $narrators", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(12.dp))
-                    val facts = buildList {
-                        timeline?.let { add(formatDuration(it.totalMs)) }
-                        timeline?.chapters?.size?.takeIf { it > 1 }?.let { add("$it chapters") }
-                        state.detail?.publishedYear?.let { add(it.toString()) }
+                    else -> Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        cover(Modifier.widthIn(max = 260.dp).fillMaxWidth(0.66f))
+                        Spacer(Modifier.height(24.dp))
+                        details(true)
                     }
-                    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -210,7 +244,7 @@ fun BookScreen(
                         WavyBar(progress, active = isCurrent && isPlaying, modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "${formatDuration((timeline.totalMs - globalPos).coerceAtLeast(0))} left",
+                            "$timeLeft left",
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(16.dp))
@@ -248,7 +282,7 @@ fun BookScreen(
                             onDownload = {
                                 navigator.ensureNotificationPermission()
                                 val base = c.sessions.current?.baseUrl ?: return@DownloadButton
-                                c.downloads.download(bookId, manifest!!, if (finished) 0L else globalPos) { c.api.assetUrl(base, bookId, it) }
+                                c.downloads.download(bookId, manifest!!, if (finished) 0L else globalPos()) { c.api.assetUrl(base, bookId, it) }
                             },
                             onRemove = { confirmRemove = true },
                         )
@@ -317,6 +351,8 @@ fun BookScreen(
                     }
                 }
             }
+        }
+        }
         }
     }
     }

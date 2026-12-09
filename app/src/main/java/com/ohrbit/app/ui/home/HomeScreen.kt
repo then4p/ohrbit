@@ -170,7 +170,7 @@ fun HomeScreen(navigator: Navigator) {
     val vm: HomeViewModel = viewModel { HomeViewModel(c) }
     val state by vm.state.collectAsStateWithLifecycle()
     val positions by c.progress.positions.collectAsStateWithLifecycle()
-    val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
+    val nowPlaying by com.ohrbit.app.ui.common.rememberPlayingBook()
     val session by c.sessions.session.collectAsStateWithLifecycle()
     val needsReauth by c.sessions.needsReauth.collectAsStateWithLifecycle()
     val settings by c.settings.settings.collectAsStateWithLifecycle()

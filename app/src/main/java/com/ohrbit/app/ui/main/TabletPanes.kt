@@ -24,23 +24,37 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ohrbit.app.data.LandscapeLayout
+import com.ohrbit.app.ui.common.appContainer
 import com.ohrbit.app.ui.player.BesideStrip
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** The widest the player's pane gets; on narrower tablets it's 3/8 of the width. */
 private val PlayerPaneMax = 480.dp
+/** The narrowest the player's pane gets (a phone held sideways), short of half the width. */
+private val PlayerPaneMin = 380.dp
 /** The narrowest a page may get to make room for a series beside the player. */
 private val NarrowPaneMin = 320.dp
 
 /**
- * Tablets in landscape put the player beside the pages instead of over them. Portrait (and
- * every phone) keeps the phone layout.
+ * Whether the player gets a pane of its own beside the pages. Tablets in landscape always do;
+ * phones held sideways do unless "Landscape layout" is set to the full-screen player. Portrait
+ * keeps the phone layout everywhere.
  */
 @Composable
-fun isTabletLayout(): Boolean {
+fun usePlayerPane(): Boolean {
+    val settings by appContainer().settings.settings.collectAsStateWithLifecycle()
     val conf = LocalConfiguration.current
-    return conf.screenWidthDp >= 840 && conf.screenHeightDp >= 600 && conf.screenWidthDp > conf.screenHeightDp
+    val w = conf.screenWidthDp
+    val h = conf.screenHeightDp
+    return when {
+        w <= h || w < 600 -> false
+        w >= 840 && h >= 600 -> true
+        else -> settings.landscapeLayout == LandscapeLayout.PlayerPane
+    }
 }
 
 /**
@@ -108,7 +122,7 @@ fun TabletPanes(
     ) { measurables, constraints ->
         val w = constraints.maxWidth
         val h = constraints.maxHeight
-        val playerW = min(PlayerPaneMax.toPx(), w * 0.375f)
+        val playerW = min(PlayerPaneMax.toPx(), max(w * 0.375f, PlayerPaneMin.toPx())).coerceAtMost(w * 0.5f)
         val half = (w - playerW) / 2f
         strip.travelPx = half.coerceAtLeast(1f)
         strip.roomForSeries = half >= NarrowPaneMin.toPx()

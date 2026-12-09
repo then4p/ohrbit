@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ohrbit.app.BuildConfigInfo
 import com.ohrbit.app.data.LibraryLayout
+import com.ohrbit.app.data.LandscapeLayout
 import com.ohrbit.app.data.ReadAhead
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -78,7 +80,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Dialog { LibraryLayout, SeekBar, ReadAhead, CacheSize, SkipBack, SkipForward, SignOut, ClearCache, SeekWindow, SwitchServer }
+private enum class Dialog { LibraryLayout, LandscapeLayout, SeekBar, ReadAhead, CacheSize, SkipBack, SkipForward, SignOut, ClearCache, SeekWindow, SwitchServer }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,7 +89,6 @@ fun SettingsScreen(navigator: Navigator) {
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val session by c.sessions.session.collectAsStateWithLifecycle()
     val provider by c.activeProvider.collectAsStateWithLifecycle()
-    val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<Dialog?>(null) }
     var cacheRefresh by remember { mutableIntStateOf(0) }
@@ -151,6 +152,10 @@ fun SettingsScreen(navigator: Navigator) {
             )
             HomeStylePicker(settings.homeStyle) { v -> c.settings.update { it.copy(homeStyle = v) } }
             Item(Icons.Rounded.GridView, "Library layout", settings.libraryLayout.label) { dialog = Dialog.LibraryLayout }
+            // Tablets always keep the player beside the pages in landscape, so only phones get a choice.
+            if (androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600) {
+                Item(Icons.Rounded.ScreenRotation, "Landscape layout", settings.landscapeLayout.label) { dialog = Dialog.LandscapeLayout }
+            }
             ListItem(
                 leadingContent = { Icon(Icons.Rounded.ViewAgenda, null) },
                 trailingContent = { Switch(checked = settings.libraryShelves, onCheckedChange = null) },
@@ -201,6 +206,10 @@ fun SettingsScreen(navigator: Navigator) {
         Dialog.LibraryLayout -> Choice(
             "Library layout", LibraryLayout.entries, settings.libraryLayout, { it.label }, { it.description },
             onPick = { v -> c.settings.update { it.copy(libraryLayout = v) } }, onDismiss = { dialog = null },
+        )
+        Dialog.LandscapeLayout -> Choice(
+            "Landscape layout", LandscapeLayout.entries, settings.landscapeLayout, { it.label }, { it.description },
+            onPick = { v -> c.settings.update { it.copy(landscapeLayout = v) } }, onDismiss = { dialog = null },
         )
         Dialog.SeekBar -> Choice(
             "Seek bar shows", SeekBarScope.entries, settings.seekBarScope, { it.label }, { it.description },

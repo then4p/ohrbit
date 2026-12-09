@@ -37,6 +37,12 @@ enum class LibraryLayout(val label: String, val description: String) {
     List("List", "One book per row with author, narrator and progress"),
 }
 
+/** How a phone held sideways lays out the player. Tablets in landscape always keep it beside the pages. */
+enum class LandscapeLayout(val label: String, val description: String) {
+    PlayerPane("Player beside pages", "The player stays open on the right while you browse"),
+    FullScreen("Full-screen player", "The player covers the screen, with its cover beside the controls"),
+}
+
 data class Settings(
     val readAhead: ReadAhead = ReadAhead.Smart,
     val streamCacheMb: Int = 500,
@@ -59,6 +65,7 @@ data class Settings(
     val openPlayerOnPlay: Boolean = true,
     /** Progress lines ripple while playing or downloading. Off for a calmer look. */
     val wavyLines: Boolean = true,
+    val landscapeLayout: LandscapeLayout = LandscapeLayout.PlayerPane,
 )
 
 /** The lengths the "Time window" seek bar can zoom in on, in minutes. */
@@ -91,6 +98,7 @@ class SettingsStore(context: Context) {
             putBoolean("library_shelves", next.libraryShelves)
             putBoolean("open_player_on_play", next.openPlayerOnPlay)
             putBoolean("wavy_lines", next.wavyLines)
+            putString("landscape_layout", next.landscapeLayout.name)
         }
         _settings.value = next
     }
@@ -114,6 +122,7 @@ class SettingsStore(context: Context) {
         libraryShelves = prefs.getBoolean("library_shelves", true),
         openPlayerOnPlay = prefs.getBoolean("open_player_on_play", true),
         wavyLines = prefs.getBoolean("wavy_lines", true),
+        landscapeLayout = enumOr(prefs.getString("landscape_layout", null), LandscapeLayout.PlayerPane),
     )
 
     private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =

@@ -145,7 +145,12 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val destination = backStack?.destination
-    val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
+    // The playback state changes twice a second while a book plays. This screen reads only
+    // whether there is a book and which one (hasBook, playingId); the dock and the player read
+    // the rest themselves, so a tick doesn't recompose every page.
+    val nowPlayingState = c.playback.state.collectAsStateWithLifecycle()
+    val hasBook by remember { androidx.compose.runtime.derivedStateOf { nowPlayingState.value != null } }
+    val playingId by remember { androidx.compose.runtime.derivedStateOf { nowPlayingState.value?.bookId } }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     // How the player arrives and leaves. A book's page sits to the player's left, so from there it
     // slides in from the right (the opposite of swiping the player right to get to that page);
@@ -165,12 +170,13 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // The page under a player sliding in from the side gets pushed the other way a little, like a drill-in.
     val pushed = remember { androidx.compose.animation.core.Animatable(0f) }
-    // Tablets in landscape keep the player open in a pane of its own beside the pages.
-    val wide = isTabletLayout()
+    // Tablets in landscape (and, by default, phones held sideways) keep the player open in a
+    // pane of its own beside the pages.
+    val wide = usePlayerPane()
     var besideOpen by rememberSaveable { mutableStateOf(true) }
     val strip = remember { com.ohrbit.app.ui.player.BesideStrip() }
     // A newly loaded book starts with its player open.
-    LaunchedEffect(nowPlaying == null) { if (nowPlaying == null) besideOpen = true }
+    LaunchedEffect(hasBook) { if (!hasBook) besideOpen = true }
     fun closeSeries() {
         if (strip.series == null) return
         scope.launch {
@@ -296,7 +302,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     LaunchedEffect(playerOpen, besideOpen) { backProgress = 0f }
     // On a tablet, back first goes back through the pages (their handler is registered later, so
     // it comes first) and then minimizes the player.
-    PredictiveBackHandler(enabled = if (wide) besideOpen && nowPlaying != null && strip.series == null else playerOpen) { events ->
+    PredictiveBackHandler(enabled = if (wide) besideOpen && hasBook && strip.series == null else playerOpen) { events ->
         try {
             events.collect { backProgress = it.progress }
             if (wide) minimize() else playerOpen = false
@@ -462,8 +468,8 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     if (wide) {
         TabletPanes(
             strip = strip,
-            hasBook = nowPlaying != null,
-            playerOpen = besideOpen && nowPlaying != null,
+            hasBook = hasBook,
+            playerOpen = besideOpen && hasBook,
             back = back,
             pages = {
                 Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
@@ -475,9 +481,9 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                         enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
                         exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
                     ) {
-                        Dock(
+                        NowPlayingDock(
+                            nowPlayingState, show = !besideOpen,
                             tabs = dockTabs, selected = selectedTab, onSelect = ::selectTab,
-                            np = if (besideOpen) null else nowPlaying,
                             onOpenPlayer = { showPlayer() },
                             onToggle = c.playback::togglePlayPause,
                             compact = true,
@@ -485,10 +491,10 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                     }
                 }
             },
-            player = { nowPlaying?.let { PlayerScreen(it, onCollapse = ::minimize, navigator = navigator, beside = strip) } },
+            player = { nowPlayingState.value?.let { PlayerScreen(it, onCollapse = ::minimize, navigator = navigator, beside = strip) } },
             bookPage = {
-                nowPlaying?.let { np ->
-                    androidx.compose.runtime.key(np.bookId) { BookScreen(np.bookId, navigator, showPlayer = { besideOpen = true }) }
+                playingId?.let { id ->
+                    androidx.compose.runtime.key(id) { BookScreen(id, navigator, showPlayer = { besideOpen = true }) }
                 }
             },
             series = { name -> SeriesScreen(name, seriesNavigator) },
@@ -507,24 +513,25 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
             Box(Modifier.weight(1f)) { pages() }
             // One floating bar on every page: the tabs, plus the playing book's play button. It
             // replaces both the navigation bar and the mini player.
-            Dock(
+            NowPlayingDock(
+                nowPlayingState, show = true,
                 tabs = dockTabs,
                 selected = selectedTab,
                 onSelect = ::selectTab,
-                np = nowPlaying,
                 onOpenPlayer = { showPlayer() },
                 onToggle = c.playback::togglePlayPause,
+                sideways = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp && it.screenWidthDp >= 600 },
             )
         }
 
         // The system back gesture on a page beside the player does what swiping back does. It's
         // registered after the NavHost so it takes precedence over its pop.
-        androidx.activity.compose.BackHandler(enabled = !playerOpen && nowPlaying != null && revealedEntry != null && backStack?.id == revealedEntry) {
+        androidx.activity.compose.BackHandler(enabled = !playerOpen && hasBook && revealedEntry != null && backStack?.id == revealedEntry) {
             backToPlayer()
         }
 
         AnimatedVisibility(
-            visible = playerOpen && nowPlaying != null,
+            visible = playerOpen && hasBook,
             enter = if (playerFrom != 0) slideInHorizontally(com.ohrbit.app.ui.player.PlayerSwipeOffsetSpring) { it * playerFrom }
                 else slideInVertically(motion.slowSpatialSpec()) { it } + fadeIn(motion.defaultEffectsSpec()),
             exit = if (playerSwiped) ExitTransition.None
@@ -540,7 +547,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                     clip = back > 0f
                 }
             ) {
-                nowPlaying?.let { PlayerScreen(it, onCollapse = { playerOpen = false }, navigator = navigator) }
+                nowPlayingState.value?.let { PlayerScreen(it, onCollapse = { playerOpen = false }, navigator = navigator) }
             }
         }
     }

@@ -156,6 +156,9 @@ class AppContainer(private val app: Application) {
         .crossfade(true)
         .build()
 
+    /** Restarts every provider's unfinished downloads; see [DownloadTracker.resumeIfPending]. */
+    fun resumePendingDownloads() = spaces.values.forEach { it.downloads.resumeIfPending() }
+
     init {
         http.backendFor = ::apiFor
         // Bring up every signed-in provider, so its unfinished downloads and progress pushes resume.

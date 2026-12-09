@@ -80,7 +80,7 @@ fun SeriesScreen(name: String, navigator: Navigator) {
     val vm: SeriesViewModel = viewModel(key = "series-$name") { SeriesViewModel(c, name) }
     val state by vm.state.collectAsStateWithLifecycle()
     val positions by c.progress.positions.collectAsStateWithLifecycle()
-    val nowPlaying by c.playback.state.collectAsStateWithLifecycle()
+    val nowPlaying by com.ohrbit.app.ui.common.rememberPlayingBook()
     val scheme = MaterialTheme.colorScheme
     val authors = state.books.flatMap { it.authors }.distinct().joinToString(", ")
 

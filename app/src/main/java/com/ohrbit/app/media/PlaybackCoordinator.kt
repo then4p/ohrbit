@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -135,6 +136,7 @@ class PlaybackCoordinator(
 
     fun attach(player: ExoPlayer) {
         exo = player
+        wakeMode = C.WAKE_MODE_NETWORK // what PlaybackService builds the player with
         player.addListener(listener)
         player.setPlaybackSpeed(settings.current.speed)
     }
@@ -643,7 +645,13 @@ class PlaybackCoordinator(
         }
         cachedAheadMs = ahead
         fullyOffline = all && t.assets.all { caches.isDownloaded(it) }
+        // Streaming needs a Wi-Fi lock so the radio doesn't doze mid-book with the screen off; a
+        // downloaded book never touches the network, so it keeps the CPU awake and lets Wi-Fi sleep.
+        val mode = if (fullyOffline) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
+        if (mode != wakeMode) { wakeMode = mode; p.setWakeMode(mode) }
     }
+
+    private var wakeMode = C.WAKE_MODE_NETWORK
 
     private fun snapshot(bookId: Int, t: BookTimeline, global: Long, playing: Boolean, buffering: Boolean): NowPlaying {
         val m = t.manifest
