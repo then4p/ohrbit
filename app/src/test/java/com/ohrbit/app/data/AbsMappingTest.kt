@@ -60,6 +60,11 @@ class AbsMappingTest {
         assertEquals("Dungeon Crawler Carl" to "1", AbsMapping.series(AbsMetadata(seriesName = "Dungeon Crawler Carl #1")))
         assertEquals("Solo" to null, AbsMapping.series(AbsMetadata(seriesName = "Solo")))
         assertNull(AbsMapping.series(AbsMetadata(seriesName = "")))
+
+        val detail = AbsMapping.detail(7, single.copy(media = single.media.copy(metadata = AbsMetadata(title = "Carl", seriesName = "Dungeon Crawler Carl #3"))))
+        assertEquals("Dungeon Crawler Carl", detail.seriesName)
+        assertEquals(3.0, seriesPosition(detail.seriesIndex)!!, 0.0)
+        assertEquals("Dungeon Crawler Carl: 3", formatSeriesLink(detail.seriesName!!, detail.seriesIndex))
     }
 
     @Test fun multiFileManifest() {

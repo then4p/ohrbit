@@ -166,6 +166,7 @@ object GrimmoryMapping {
 
     fun detail(book: GrimmoryBook): BookDetail {
         val m = book.metadata
+        val series = m.seriesName?.takeIf { it.isNotBlank() }
         return BookDetail(
             id = book.id.toInt(),
             title = title(book),
@@ -173,7 +174,8 @@ object GrimmoryMapping {
             description = m.description,
             publisher = m.publisher,
             publishedYear = m.publishedDate?.take(4)?.toIntOrNull()?.takeIf { it in 1000..2999 },
-            seriesName = m.seriesName?.takeIf { it.isNotBlank() },
+            seriesName = series,
+            seriesIndex = series?.let { seriesIndex(m.seriesNumber) }?.let(::JsonPrimitive),
             hasCover = hasCover(book),
             coverVersion = m.audiobookCoverUpdatedOn.orEmpty(),
         )

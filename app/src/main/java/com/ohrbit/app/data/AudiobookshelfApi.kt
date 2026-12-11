@@ -164,6 +164,7 @@ object AbsMapping {
 
     fun detail(id: Int, item: AbsItem): BookDetail {
         val m = item.media.metadata
+        val series = series(m)
         return BookDetail(
             id = id,
             title = m.title,
@@ -171,7 +172,8 @@ object AbsMapping {
             description = m.description,
             publisher = m.publisher,
             publishedYear = m.publishedYear?.toIntOrNull()?.takeIf { it in 1000..2999 },
-            seriesName = series(m)?.first,
+            seriesName = series?.first,
+            seriesIndex = series?.second?.let(::JsonPrimitive),
             hasCover = item.media.coverPath != null,
             coverVersion = item.updatedAt.toString(),
         )

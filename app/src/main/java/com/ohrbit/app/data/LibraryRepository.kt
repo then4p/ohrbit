@@ -275,5 +275,28 @@ class LibraryRepository(
 }
 
 /** A book's number in its series (1, 2, 2.5 …), when it has one. */
-fun seriesPosition(card: BookCard): Double? =
-    (card.seriesIndex as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+fun seriesPosition(index: kotlinx.serialization.json.JsonElement?): Double? =
+    (index as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+/** A book's number in its series (1, 2, 2.5 …), when it has one. */
+fun seriesPosition(card: BookCard): Double? = seriesPosition(card.seriesIndex)
+
+/** Formats a series number without a trailing ".0" (3.0 → "3", 1.5 → "1.5"). */
+fun formatSeriesNumber(n: Double): String = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
+
+/** Formats a tappable series link label (e.g. "Dune: 3", or "Dune" when unnumbered). */
+fun formatSeriesLink(name: String, number: Double?): String {
+    val trimmed = name.trim()
+    val num = number?.takeIf { it.isFinite() }?.let(::formatSeriesNumber)
+    return if (num != null) "$trimmed: $num" else trimmed
+}
+
+/** Formats a tappable series link label from a raw JSON series index (number or string). */
+fun formatSeriesLink(name: String, index: kotlinx.serialization.json.JsonElement?): String {
+    seriesPosition(index)?.let { return formatSeriesLink(name, it) }
+    val trimmed = name.trim()
+    val text = (index as? kotlinx.serialization.json.JsonPrimitive)
+        ?.takeIf { it.isString }
+        ?.content?.trim()?.takeIf { it.isNotEmpty() }
+    return if (text != null) "$trimmed: $text" else trimmed
+}

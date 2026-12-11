@@ -74,8 +74,13 @@ class GrimmoryMappingTest {
         val inSeries = GrimmoryMapping.card(single.copy(metadata = single.metadata.copy(seriesName = "Echoes", seriesNumber = 2.0)))
         assertEquals("Echoes", inSeries.seriesName)
         assertEquals(2.0, seriesPosition(inSeries)!!, 0.0)
+        val detailInSeries = GrimmoryMapping.detail(single.copy(metadata = single.metadata.copy(seriesName = "Echoes", seriesNumber = 2.5)))
+        assertEquals("Echoes", detailInSeries.seriesName)
+        assertEquals(2.5, seriesPosition(detailInSeries.seriesIndex)!!, 0.0)
+        assertEquals("Echoes: 2.5", formatSeriesLink(detailInSeries.seriesName!!, detailInSeries.seriesIndex))
         // A series number without a series name (as Grimmory reads from folder names) isn't a series.
         assertNull(GrimmoryMapping.card(folder).seriesIndex)
+        assertNull(GrimmoryMapping.detail(folder).seriesIndex)
         assertEquals("read", GrimmoryMapping.status("READ"))
         assertEquals("reading", GrimmoryMapping.status("RE_READING"))
         assertNull(GrimmoryMapping.status("UNSET"))

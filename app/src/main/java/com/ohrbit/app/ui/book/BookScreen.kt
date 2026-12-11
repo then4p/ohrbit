@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -67,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +84,7 @@ import com.ohrbit.app.data.AudiobookManifest
 import com.ohrbit.app.data.BookCard
 import com.ohrbit.app.data.BookDetail
 import com.ohrbit.app.data.BookTimeline
+import com.ohrbit.app.data.formatSeriesLink
 import com.ohrbit.app.media.BookDownload
 import com.ohrbit.app.ui.common.BookCover
 import com.ohrbit.app.ui.common.appContainer
@@ -94,6 +97,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
 
 data class BookState(
     val card: BookCard? = null,
@@ -151,6 +155,8 @@ fun BookScreen(
     val title = state.card?.displayTitle ?: manifest?.book?.title ?: state.detail?.title ?: ""
     val authors = state.card?.authorLine?.ifBlank { null } ?: manifest?.book?.authors?.joinToString(", ").orEmpty()
     val narrators = manifest?.book?.narrators?.joinToString(", ")?.ifBlank { null }
+    val seriesName = state.card?.seriesName?.takeIf { it.isNotBlank() } ?: state.detail?.seriesName?.takeIf { it.isNotBlank() }
+    val seriesIndex = state.card?.seriesIndex?.takeUnless { it is JsonNull } ?: state.detail?.seriesIndex
     val hasCover = state.card?.hasCover ?: manifest?.book?.hasCover ?: false
     val coverVersion = state.card?.coverVersion ?: state.detail?.coverVersion
     val local = positions[bookId]
@@ -209,6 +215,32 @@ fun BookScreen(
                 Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = align)
             }
             Spacer(Modifier.height(6.dp))
+            seriesName?.let { series ->
+                val label = remember(series, seriesIndex) { formatSeriesLink(series, seriesIndex) }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = "Open series") { navigator.openSeries(series) }
+                        .padding(start = if (centred) 6.dp else 0.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+            }
             if (authors.isNotBlank()) Text(authors, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, textAlign = align)
             if (narrators != null) Text("Narrated by $narrators", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = align)
             Spacer(Modifier.height(if (short) 8.dp else 12.dp))

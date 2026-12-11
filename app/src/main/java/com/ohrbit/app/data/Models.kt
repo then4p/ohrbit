@@ -101,6 +101,7 @@ data class BookDetail(
     val publisher: String? = null,
     val publishedYear: Int? = null,
     val seriesName: String? = null,
+    val seriesIndex: JsonElement? = null,
     val hasCover: Boolean = false,
     val coverVersion: String = "",
     val files: List<BookDetailFile> = emptyList(),

@@ -45,6 +45,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ohrbit.app.AppContainer
 import com.ohrbit.app.data.BookCard
+import com.ohrbit.app.data.formatSeriesNumber
 import com.ohrbit.app.data.seriesPosition
 import com.ohrbit.app.ui.common.BookCover
 import com.ohrbit.app.ui.common.appContainer
@@ -124,7 +125,7 @@ fun SeriesScreen(name: String, navigator: Navigator) {
             itemsIndexed(state.books, key = { _, it -> it.id }) { i, card ->
                 val playing = nowPlaying?.bookId == card.id
                 SeriesRow(
-                    card, number = seriesPosition(card)?.let(::formatNumber) ?: "${i + 1}",
+                    card, number = seriesPosition(card)?.let(::formatSeriesNumber) ?: "${i + 1}",
                     progress = progressOf(card, positions[card.id]), current = playing, playing = playing && nowPlaying?.isPlaying == true,
                     modifier = Modifier.animateItem(),
                 ) { navigator.openBook(card.id) }
@@ -133,8 +134,6 @@ fun SeriesScreen(name: String, navigator: Navigator) {
     }
     }
 }
-
-private fun formatNumber(n: Double) = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
 
 @Composable
 private fun SeriesRow(card: BookCard, number: String, progress: Float?, current: Boolean, playing: Boolean, modifier: Modifier, onClick: () -> Unit) {
