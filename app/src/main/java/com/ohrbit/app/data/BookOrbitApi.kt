@@ -327,6 +327,8 @@ class BookOrbitApi(private val clients: HttpClients, private val sessions: Sessi
         return "${s.baseUrl}$API_PREFIX/books/$bookId/$kind?medium=audio&t=${java.net.URLEncoder.encode(version, "UTF-8")}"
     }
 
+    override fun bookWebUrl(bookId: Int): String? = session?.let { bookOrbitWebUrl(it.baseUrl, bookId) }
+
     private suspend fun <T> get(path: String, serializer: kotlinx.serialization.KSerializer<T>): T =
         send("GET", path, null, serializer) ?: throw ApiException(204, "Empty response")
 
@@ -365,6 +367,9 @@ internal suspend fun okhttp3.Call.await(): okhttp3.Response = kotlinx.coroutines
         }
     })
 }
+
+/** The book's detail page in BookOrbit's web app. */
+fun bookOrbitWebUrl(baseUrl: String, bookId: Int): String = "${baseUrl.trimEnd('/')}/book/$bookId"
 
 /** BookOrbit's listening-session request body (pure, so it can be unit tested). */
 object BookOrbitSessions {

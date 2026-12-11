@@ -330,25 +330,13 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     // Resetting deletes listening history on the server, so it asks first.
     var resetCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
     resetCard?.let { card ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { resetCard = null },
-            title = { Text("Reset progress?") },
-            text = { Text("Your position, listening history and listened status for “${card.displayTitle}” will be cleared on this phone and the server.") },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    resetCard = null
-                    menuScope.launch {
-                        // Stop and forget locally first, so the player can't save the old position back.
-                        c.playback.unload(card.id)
-                        c.progress.forget(card.id)
-                        runCatching { c.library.resetProgress(card) }.onFailure {
-                            android.util.Log.w("BookMenu", "reset failed", it)
-                            android.widget.Toast.makeText(context, "Couldn't reach the server", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }) { Text("Reset") }
+        com.ohrbit.app.ui.common.ResetProgressDialog(
+            card = card,
+            onDismiss = { resetCard = null },
+            onConfirm = {
+                resetCard = null
+                menuScope.launch { com.ohrbit.app.ui.common.performResetProgress(c, context, card) }
             },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { resetCard = null }) { Text("Cancel") } },
         )
     }
     menuCard?.let { card ->
@@ -380,6 +368,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 // A finished download asks first; one still in progress just stops.
                 if (d?.state == com.ohrbit.app.media.BookDownload.State.Completed) removeDownloadCard = book else c.downloads.remove(book.id)
             },
+            onOpenInServer = { url -> com.ohrbit.app.ui.common.openExternalUrl(context, url) },
             onPlay = { book ->
                 // Skips the book page: resumes where you left off, or starts over if it's finished.
                 val np = c.playback.state.value
@@ -388,12 +377,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 if (np?.bookId == book.id && np.isPlaying) showPlayer() else navigator.startedListening()
             },
         ) { book, listened ->
-            menuScope.launch {
-                runCatching { c.library.setListened(book, listened) }.onFailure {
-                    android.util.Log.w("BookMenu", "set status failed", it)
-                    android.widget.Toast.makeText(context, "Couldn't reach the server", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }
+            menuScope.launch { com.ohrbit.app.ui.common.performSetListened(c, context, book, listened) }
         }
     }
 

@@ -106,4 +106,6 @@ interface BackendApi {
 
     fun assetUrl(baseUrl: String, bookId: Int, assetId: String): String
     fun coverUrl(bookId: Int, version: String, thumbnail: Boolean): String?
+    /** The book's detail page in the server's web app, or null when not signed in or unknown. */
+    fun bookWebUrl(bookId: Int): String? = null
 }

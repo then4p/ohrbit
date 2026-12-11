@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
@@ -65,11 +66,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,10 +90,15 @@ import com.ohrbit.app.data.BookTimeline
 import com.ohrbit.app.data.formatSeriesLink
 import com.ohrbit.app.media.BookDownload
 import com.ohrbit.app.ui.common.BookCover
+import com.ohrbit.app.ui.common.BookDetailMenu
+import com.ohrbit.app.ui.common.ResetProgressDialog
 import com.ohrbit.app.ui.common.appContainer
 import com.ohrbit.app.ui.common.formatBytes
 import com.ohrbit.app.ui.common.formatClock
 import com.ohrbit.app.ui.common.formatDuration
+import com.ohrbit.app.ui.common.openExternalUrl
+import com.ohrbit.app.ui.common.performResetProgress
+import com.ohrbit.app.ui.common.performSetListened
 import com.ohrbit.app.ui.home.progressOf
 import com.ohrbit.app.ui.main.Navigator
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -114,6 +122,22 @@ class BookViewModel(private val c: AppContainer, private val id: Int) : ViewMode
     val state = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            c.library.snapshot.collect { snap ->
+                snap.books[id]?.let { card ->
+                    _state.update { if (it.card == null) it.copy(card = card) else it }
+                }
+            }
+        }
+        viewModelScope.launch {
+            c.library.changes.collect { change ->
+                if (change.id != id) return@collect
+                _state.update { s ->
+                    val base = s.card ?: c.library.cachedCard(id)
+                    if (base != null) s.copy(card = change.apply(base)) else s
+                }
+            }
+        }
         val opened = android.os.SystemClock.elapsedRealtime()
         viewModelScope.launch {
             if (_state.value.manifest == null) c.library.cachedManifest(id)?.let { m -> _state.update { it.copy(manifest = m) } }
@@ -148,7 +172,11 @@ fun BookScreen(
     val nowPlayingState = c.playback.state.collectAsStateWithLifecycle()
     val nowPlaying by com.ohrbit.app.ui.common.rememberPlayingBook()
     val downloads by c.downloads.books.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var confirmRemove by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var resetCard by remember { mutableStateOf<BookCard?>(null) }
 
     val manifest = state.manifest
     val timeline = remember(manifest) { manifest?.let(::BookTimeline) }
@@ -166,9 +194,23 @@ fun BookScreen(
     val progress = state.card?.let { progressOf(it, local) } ?: local?.fraction
     var chaptersOpen by rememberSaveable(bookId) { mutableStateOf(false) }
     val cardFinished = state.card?.isFinished == true
-    val finished by remember(cardFinished, timeline, local) {
-        derivedStateOf { cardFinished || (timeline != null && globalPos().let { it >= timeline.totalMs - 5_000 && it > 0 }) }
+    val cardNotListened = state.card?.readStatus?.status.let { it != null && it != "read" }
+    val finished by remember(cardFinished, cardNotListened, timeline, local) {
+        derivedStateOf { cardFinished || (!cardNotListened && timeline != null && globalPos().let { it >= timeline.totalMs - 5_000 && it > 0 }) }
     }
+    val menuCard = state.card ?: if (manifest != null || state.detail != null) {
+        BookCard(
+            id = bookId,
+            title = title.ifBlank { null },
+            subtitle = state.detail?.subtitle,
+            authors = manifest?.book?.authors.orEmpty(),
+            narrators = manifest?.book?.narrators.orEmpty(),
+            seriesName = seriesName,
+            seriesIndex = seriesIndex,
+            hasCover = hasCover,
+            coverVersion = coverVersion.orEmpty(),
+        )
+    } else null
     val currentChapter by remember(timeline, local) { derivedStateOf { timeline?.chapterIndexAt(globalPos()) ?: -1 } }
     // Shown in minutes, so it changes about once a minute.
     val timeLeft by remember(timeline, local) { derivedStateOf { timeline?.let { formatDuration((it.totalMs - globalPos()).coerceAtLeast(0)) } } }
@@ -306,6 +348,8 @@ fun BookScreen(
                                     else -> "Play"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         DownloadButton(
@@ -318,6 +362,27 @@ fun BookScreen(
                             },
                             onRemove = { confirmRemove = true },
                         )
+                        Box {
+                            FilledTonalIconButton(
+                                onClick = { menuOpen = true },
+                                enabled = menuCard != null,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, "More options")
+                            }
+                            menuCard?.let { card ->
+                                BookDetailMenu(
+                                    expanded = menuOpen,
+                                    card = card,
+                                    onDismiss = { menuOpen = false },
+                                    onReset = { resetCard = it },
+                                    onOpenInServer = { url -> openExternalUrl(context, url) },
+                                    setListened = { book, listened ->
+                                        scope.launch { performSetListened(c, context, book, listened) }
+                                    },
+                                )
+                            }
+                        }
                     }
                     download?.let { d ->
                         val status = when {
@@ -396,6 +461,17 @@ fun BookScreen(
             text = { Text("This book will no longer be available offline. Your listening progress is kept.") },
             confirmButton = { TextButton(onClick = { c.downloads.remove(bookId); confirmRemove = false }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
+    }
+
+    resetCard?.let { card ->
+        ResetProgressDialog(
+            card = card,
+            onDismiss = { resetCard = null },
+            onConfirm = {
+                resetCard = null
+                scope.launch { performResetProgress(c, context, card) }
+            },
         )
     }
 }

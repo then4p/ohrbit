@@ -252,6 +252,9 @@ object GrimmoryMapping {
         )
     }
 
+    /** The book's detail page in Grimmory's web app. */
+    fun bookWebUrl(baseUrl: String, bookId: Int): String = "${baseUrl.trimEnd('/')}/book/$bookId"
+
     /**
      * When a token becomes valid ("nbf", in epoch seconds), or null. Grimmory's refresh tokens only
      * work from two minutes after they are issued.
@@ -475,6 +478,9 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
         val kind = if (thumbnail) "audiobook-thumbnail" else "audiobook-cover"
         return "${s.baseUrl}$API_PREFIX/media/book/$bookId/$kind?v=${java.net.URLEncoder.encode(version, "UTF-8")}"
     }
+
+    override fun bookWebUrl(bookId: Int): String? =
+        sessions.sessionFor(provider)?.let { GrimmoryMapping.bookWebUrl(it.baseUrl, bookId) }
 
     // --- HTTP ---
 

@@ -243,6 +243,9 @@ object AbsMapping {
         )
     }
 
+    /** The book's detail page in Audiobookshelf's web app. */
+    fun bookWebUrl(baseUrl: String, itemId: String): String = "${baseUrl.trimEnd('/')}/item/$itemId"
+
     /** The server's position as Ohrbit's per-file state; null if the book has no audio. */
     fun playbackState(p: AbsProgress, manifest: AudiobookManifest): PlaybackState? {
         val timeline = BookTimeline(manifest)
@@ -551,6 +554,12 @@ class AudiobookshelfApi(
         val key = ids.keyOf(bookId) ?: return null
         val size = if (thumbnail) "&width=400&format=webp" else ""
         return "${s.baseUrl}/api/items/$key/cover?ts=${java.net.URLEncoder.encode(version, "UTF-8")}$size"
+    }
+
+    override fun bookWebUrl(bookId: Int): String? {
+        val s = sessions.sessionFor(provider) ?: return null
+        val key = ids.keyOf(bookId) ?: return null
+        return AbsMapping.bookWebUrl(s.baseUrl, key)
     }
 
     // --- HTTP ---
