@@ -48,13 +48,13 @@ if [ ! -f "$F" ]; then
     -i "$TMP/m3.txt" -map_metadata 1 -map_chapters 1 -af volume=0.3 -ac 1 -c:a aac -b:a 24k -movflags +faststart -f mp4 "$F"
 fi
 
-# 4. Single Ogg Opus file, 20 min: a container that has to be read from its start (and end) before it can seek.
+# 4. Single Ogg Opus file, 3 hr: a long unchaptered container that exercises the zoomed seek bar and must be read from its start (and end) before it can seek.
 D="$OUT/Alan Turing/The Opus Archive"; F="$D/The Opus Archive.opus"
 if [ ! -f "$F" ]; then
-  mkdir -p "$D"; echo "Generating: The Opus Archive (Ogg Opus)"
-  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:duration=1200:sample_rate=48000" -af volume=0.3 -ac 1 \
+  mkdir -p "$D"; echo "Generating: The Opus Archive (Ogg Opus, 3 hr)"
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:duration=10800:sample_rate=48000" -af volume=0.3 -ac 1 \
     -metadata title="The Opus Archive" -metadata artist="Alan Turing" -metadata album="The Opus Archive" -metadata genre=Audiobook \
-    -c:a libopus -b:a 32k "$F"
+    -c:a libopus -b:a 16k "$F"
 fi
 
 # epub <file> <title> <author> <chapter titles...>: a minimal valid EPUB 3, one short page per chapter.
@@ -282,6 +282,7 @@ cover() {  # cover <book dir> <c0> <c1>
 cover "$OUT/Ada Lovelace/The Orbit of Echoes" 0x0b3d91 0x1fa2ff
 cover "$OUT/Mary Shelley/A Hundred Small Hours" 0x7a1f3d 0xf2a65a
 cover "$OUT/Hedy Lamarr/The Paper Planetarium" 0x1d5c4a 0x9be7c4
+cover "$OUT/Alan Turing/The Opus Archive" 0x0d47ff 0xe51c23
 # Signals in the Fog deliberately has no cover, to keep testing the generated fallback.
 
 echo "Test books are in $OUT"
