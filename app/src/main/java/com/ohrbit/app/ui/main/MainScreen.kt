@@ -327,6 +327,16 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
             dismissButton = { androidx.compose.material3.TextButton(onClick = { removeDownloadCard = null }) { Text("Cancel") } },
         )
     }
+    val conflicts by c.progress.conflicts.collectAsStateWithLifecycle()
+    val activeProvider by c.activeProvider.collectAsStateWithLifecycle()
+    conflicts.values.firstOrNull()?.let { conflict ->
+        com.ohrbit.app.ui.common.ProgressConflictDialog(
+            conflict = conflict,
+            providerLabel = activeProvider.label,
+            onChoose = { choice -> scope.launch { c.playback.resolveConflict(conflict, choice) } },
+            onDismiss = { c.playback.dismissConflict(conflict.bookId) },
+        )
+    }
     // Resetting deletes listening history on the server, so it asks first.
     var resetCard by remember { mutableStateOf<com.ohrbit.app.data.BookCard?>(null) }
     resetCard?.let { card ->

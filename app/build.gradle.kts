@@ -14,8 +14,9 @@ android {
         applicationId = "com.ohrbit.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 21
-        versionName = "0.11.0"
+        versionCode = 22
+        versionName = "0.11.1"
+        buildConfigField("boolean", "DIAG_LOGGING", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,6 +34,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("boolean", "DIAG_LOGGING", "true")
+        }
         release {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             // Shrink and optimise everything, not just AndroidX/Kotlin: Guava (via Media3), OkHttp,
@@ -40,6 +44,16 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        // Debuggable build with diagnostic file/logcat logging enabled (published alongside
+        // release APKs), signed with the release key so it updates cleanly over a release install.
+        create("dev") {
+            initWith(getByName("release"))
+            isDebuggable = true
+            isMinifyEnabled = false
+            isShrinkResources = false
+            buildConfigField("boolean", "DIAG_LOGGING", "true")
+            matchingFallbacks += "release"
         }
         // Optimised like release, but signed with the debug key so it installs over a debug
         // build. Use it to judge smoothness: debug builds of Compose are much slower.
@@ -55,6 +69,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     testOptions {
         unitTests.isReturnDefaultValues = true

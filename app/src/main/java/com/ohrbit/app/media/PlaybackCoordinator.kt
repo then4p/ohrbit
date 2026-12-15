@@ -19,7 +19,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
+import com.ohrbit.app.DiagLog
 import com.ohrbit.app.ProviderSpace
+import com.ohrbit.app.data.ConflictChoice
+import com.ohrbit.app.data.ProgressConflict
 import com.ohrbit.app.data.Session
 import com.ohrbit.app.data.BookTimeline
 import com.ohrbit.app.data.LibraryRepository
@@ -165,6 +168,7 @@ class PlaybackCoordinator(
     }
 
     fun detach() {
+        DiagLog.i("Playback", "detach loaded=${loaded?.bookId} pos=${globalPosition()}ms")
         saveNow()
         readAhead.stop()
         ticker?.cancel()
@@ -370,6 +374,8 @@ class PlaybackCoordinator(
         val p = exo ?: return
         val idx = p.currentMediaItemIndex
         val pos = p.currentPosition
+        val globalMs = l.timeline.toGlobal(idx, pos.coerceAtLeast(0))
+        DiagLog.i("Playback", "saveNow book=${l.bookId} idx=$idx pos=${pos}ms global=${globalMs}ms")
         val progress = progress // this provider's, even if the shown one changes meanwhile
         scope.launch {
             progress.record(l.bookId, l.timeline, idx, pos)
@@ -476,6 +482,7 @@ class PlaybackCoordinator(
         }
         // A finished book starts over.
         if (timeline.toGlobal(idx, pos) >= timeline.totalMs - 5_000) { idx = 0; pos = 0 }
+        DiagLog.i("Playback", "load book=$bookId autoPlay=$autoPlay quiet=$quiet startIdx=$idx startPos=${pos}ms global=${timeline.toGlobal(idx, pos)}ms")
 
         val baseUrl = signedIn?.baseUrl
         if (baseUrl == null) {
@@ -571,6 +578,7 @@ class PlaybackCoordinator(
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            DiagLog.i("Playback", "onIsPlayingChanged isPlaying=$isPlaying book=${loaded?.bookId} pos=${globalPosition()}ms")
             if (isPlaying) {
                 pausedSeekPushJob?.cancel()
                 val l = loaded
@@ -597,6 +605,7 @@ class PlaybackCoordinator(
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 val l = loaded ?: return
+                DiagLog.i("Playback", "seek book=${l.bookId} programmatic=$programmaticSeek old=${oldPosition.positionMs}ms new=${newPosition.positionMs}ms")
                 if (!programmaticSeek) {
                     val repo = progress
                     val playing = exo?.isPlaying == true
@@ -644,13 +653,33 @@ class PlaybackCoordinator(
         }
     }
 
+    /** Applies the user's choice for a progress conflict, moving the player if they chose the server. */
+    suspend fun resolveConflict(conflict: ProgressConflict, choice: ConflictChoice) {
+        val chosen = progress.resolveConflict(conflict.bookId, choice) ?: return
+        if (choice == ConflictChoice.Server) {
+            if (loaded?.bookId == conflict.bookId && exo != null) {
+                seekToGlobal(chosen.globalMs, programmatic = true)
+            } else if (_state.value?.bookId == conflict.bookId) {
+                val manifest = library.cachedManifest(conflict.bookId) ?: return
+                val current = _state.value ?: return
+                _state.value = snapshot(conflict.bookId, BookTimeline(manifest), chosen.globalMs, current.isPlaying, current.isBuffering)
+            }
+        }
+    }
+
+    fun dismissConflict(bookId: Int) = progress.dismissConflict(bookId)
+
     /**
      * Two-way progress sync: sends this phone's unsynced positions, then picks up newer positions
      * saved on other devices for every book listened to here. Returns false if the server
      * couldn't be reached.
      */
     suspend fun syncNow(): Boolean {
-        if (!progress.pushAll()) return false
+        DiagLog.i("Playback", "syncNow start loaded=${loaded?.bookId} playing=${exo?.isPlaying}")
+        if (!progress.pushAll()) {
+            DiagLog.w("Playback", "syncNow pushAll returned false")
+            return false
+        }
         for (id in progress.positions.value.keys) {
             val l = loaded
             val isLoaded = l?.bookId == id
@@ -662,6 +691,7 @@ class PlaybackCoordinator(
                 seekToGlobal(after.globalMs, programmatic = true)
             }
         }
+        DiagLog.i("Playback", "syncNow done")
         return true
     }
 
@@ -780,6 +810,7 @@ class PlaybackCoordinator(
             is SleepTimer.At -> {
                 val left = t.endsAtElapsed - now
                 if (left <= 0) {
+                    DiagLog.i("Playback", "sleepTimer At expired book=${l.bookId} pos=${globalPosition()}ms")
                     p.pause(); p.volume = 1f
                     _state.value = _state.value?.copy(sleepTimer = null)
                 } else if (left < FADE_MS) {
@@ -789,6 +820,7 @@ class PlaybackCoordinator(
             is SleepTimer.EndOfChapter -> {
                 val g = globalPosition()
                 if (g >= l.timeline.chapterEnd(t.chapterIndex) - 400 || l.timeline.chapterIndexAt(g) > t.chapterIndex) {
+                    DiagLog.i("Playback", "sleepTimer EndOfChapter reached book=${l.bookId} ch=${t.chapterIndex} pos=${g}ms")
                     p.pause()
                     _state.value = _state.value?.copy(sleepTimer = null)
                 }

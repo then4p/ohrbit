@@ -263,6 +263,7 @@ class OhrbitApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        DiagLog.init(File(filesDir, "logs"))
         container = AppContainer(this)
     }
 

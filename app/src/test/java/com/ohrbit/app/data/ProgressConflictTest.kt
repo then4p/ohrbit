@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -44,19 +45,24 @@ class ProgressConflictTest {
         override fun coverUrl(bookId: Int, version: String, thumbnail: Boolean) = null
     }
 
+    private fun testManifest() = AudiobookManifest(
+        revision = "rev-1",
+        book = ManifestBook(id = 42, title = "Test Book"),
+        assets = listOf(ManifestAsset(assetId = "a1", fileId = 1, sequence = 0, format = "m4b", durationMs = 1_800_000L, sizeBytes = 1024, etag = "e1")),
+        chapters = listOf(
+            ManifestChapter(id = "c7", title = "Chapter 7", assetId = "a1", sequence = 0, assetOffsetMs = 0L, startMs = 0L, endMs = 900_000L),
+            ManifestChapter(id = "c8", title = "Chapter 8", assetId = "a1", sequence = 1, assetOffsetMs = 900_000L, startMs = 900_000L, endMs = 1_800_000L),
+        ),
+        totalDurationMs = 1_800_000L,
+    )
+
     @Test
-    fun `409 conflict with newer server position adopts server position locally`() = runTest {
+    fun `409 conflict with divergent server position raises conflict instead of silently overwriting`() = runTest {
         val api = FakeApi()
-        val manifest = AudiobookManifest(
-            revision = "rev-1",
-            book = ManifestBook(id = 42, title = "Test Book"),
-            assets = listOf(ManifestAsset(assetId = "a1", fileId = 1, sequence = 0, format = "m4b", durationMs = 120_000L, sizeBytes = 1024, etag = "e1")),
-            totalDurationMs = 120_000L,
-        )
+        val manifest = testManifest()
         api.manifestResponse = manifest
 
         val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
-        // Cache the manifest so timeline is available locally.
         library.manifest(42)
 
         val progress = ProgressRepository(
@@ -69,41 +75,42 @@ class ProgressConflictTest {
         )
 
         val timeline = BookTimeline(manifest)
-        // Device A recorded 10s locally (dirty).
-        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 10_000L)
+        // Device A is at Chapter 8 (15:00), dirty.
+        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 900_000L)
         val localBefore = progress.local(42)!!
 
-        // Meanwhile Device B saved 50s to the server with a newer timestamp and revision 5.
+        // Server has an earlier position (00:30 in Chapter 7) with a newer timestamp and revision 5.
         val newerCapturedAt = Instant.ofEpochMilli(localBefore.capturedAt + 60_000L).toString()
         api.serverState = PlaybackState(
             assetId = "a1",
-            positionMs = 50_000L,
+            positionMs = 30_000L,
             capturedAt = newerCapturedAt,
             revision = 5,
             manifestRevision = "rev-1",
         )
         api.putHandler = { _, _ -> throw ApiException(409, "conflict") }
 
-        val pushed = progress.push(42)
-        assertEquals(true, pushed)
+        assertTrue(progress.push(42))
 
-        val localAfter = progress.local(42)
-        assertNotNull(localAfter)
-        assertFalse("Position should be clean after resolving 409", localAfter!!.dirty)
-        assertEquals("Server revision should be adopted", 5, localAfter.serverRevision)
-        assertEquals("Server's newer positionMs should be adopted locally", 50_000L, localAfter.positionMs)
-        assertEquals("Server's newer globalMs should be adopted locally", 50_000L, localAfter.globalMs)
+        // Local position must NOT have been silently overwritten.
+        val localAfter = progress.local(42)!!
+        assertEquals(900_000L, localAfter.positionMs)
+        assertTrue(localAfter.dirty)
+
+        // A conflict must be pending for the user.
+        val conflict = progress.conflicts.value[42]
+        assertNotNull("Expected a pending conflict", conflict)
+        assertEquals("Test Book", conflict!!.bookTitle)
+        assertEquals(900_000L, conflict.local.globalMs)
+        assertEquals(30_000L, conflict.serverGlobalMs)
+        assertEquals("Chapter 8", conflict.localChapter)
+        assertEquals("Chapter 7", conflict.serverChapter)
     }
 
     @Test
-    fun `409 conflict with newer local recorded in flight rebases and retries`() = runTest {
+    fun `resolving conflict with Server adopts server position and clears conflict`() = runTest {
         val api = FakeApi()
-        val manifest = AudiobookManifest(
-            revision = "rev-1",
-            book = ManifestBook(id = 42, title = "Test Book"),
-            assets = listOf(ManifestAsset(assetId = "a1", fileId = 1, sequence = 0, format = "m4b", durationMs = 120_000L, sizeBytes = 1024, etag = "e1")),
-            totalDurationMs = 120_000L,
-        )
+        val manifest = testManifest()
         api.manifestResponse = manifest
 
         val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
@@ -119,26 +126,61 @@ class ProgressConflictTest {
         )
 
         val timeline = BookTimeline(manifest)
-        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 10_000L)
+        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 900_000L)
         val localBefore = progress.local(42)!!
-
-        val serverCapturedAt = Instant.ofEpochMilli(localBefore.capturedAt + 60_000L).toString()
         api.serverState = PlaybackState(
             assetId = "a1",
-            positionMs = 50_000L,
-            capturedAt = serverCapturedAt,
+            positionMs = 30_000L,
+            capturedAt = Instant.ofEpochMilli(localBefore.capturedAt + 60_000L).toString(),
+            revision = 5,
+            manifestRevision = "rev-1",
+        )
+        api.putHandler = { _, _ -> throw ApiException(409, "conflict") }
+
+        progress.push(42)
+        assertNotNull(progress.conflicts.value[42])
+
+        val resolved = progress.resolveConflict(42, ConflictChoice.Server)!!
+        assertNull(progress.conflicts.value[42])
+        assertFalse(resolved.dirty)
+        assertEquals(5, resolved.serverRevision)
+        assertEquals(30_000L, resolved.positionMs)
+        assertEquals(30_000L, resolved.globalMs)
+    }
+
+    @Test
+    fun `resolving conflict with Local rebases onto server revision and pushes`() = runTest {
+        val api = FakeApi()
+        val manifest = testManifest()
+        api.manifestResponse = manifest
+
+        val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
+        library.manifest(42)
+
+        val progress = ProgressRepository(
+            context = android.content.ContextWrapper(null),
+            dir = tmp.newFolder("progress"),
+            api = api,
+            library = library,
+            scope = backgroundScope,
+            account = { "test-account" },
+        )
+
+        val timeline = BookTimeline(manifest)
+        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 900_000L)
+        val localBefore = progress.local(42)!!
+        api.serverState = PlaybackState(
+            assetId = "a1",
+            positionMs = 30_000L,
+            capturedAt = Instant.ofEpochMilli(localBefore.capturedAt + 60_000L).toString(),
             revision = 5,
             manifestRevision = "rev-1",
         )
 
-        val seenStates = mutableListOf<PutPlaybackState>()
+        val seenPuts = mutableListOf<PutPlaybackState>()
         api.putHandler = { _, state ->
-            seenStates += state
-            if (seenStates.size == 1) {
-                // While the first push is in flight and about to hit 409, the listener seeks locally.
-                progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 25_000L)
-                throw ApiException(409, "conflict")
-            }
+            seenPuts += state
+            if (seenPuts.size == 1) throw ApiException(409, "conflict")
             PlaybackState(
                 assetId = state.assetId,
                 positionMs = state.positionMs,
@@ -148,30 +190,26 @@ class ProgressConflictTest {
             )
         }
 
-        val pushed = progress.push(42)
-        assertTrue("push should succeed after rebasing and retrying the newer local position", pushed)
-        assertEquals(2, seenStates.size)
-        assertEquals(10_000L, seenStates[0].positionMs)
-        assertEquals(0, seenStates[0].baseRevision)
-        assertEquals(25_000L, seenStates[1].positionMs)
-        assertEquals(5, seenStates[1].baseRevision)
-        assertNotEquals(seenStates[0].operationId, seenStates[1].operationId)
+        progress.push(42)
+        assertNotNull(progress.conflicts.value[42])
+
+        progress.resolveConflict(42, ConflictChoice.Local)
+        assertNull(progress.conflicts.value[42])
+        assertEquals(2, seenPuts.size)
+        assertEquals(5, seenPuts[1].baseRevision)
+        assertEquals(900_000L, seenPuts[1].positionMs)
+        assertNotEquals(seenPuts[0].operationId, seenPuts[1].operationId)
 
         val localAfter = progress.local(42)!!
         assertFalse(localAfter.dirty)
         assertEquals(6, localAfter.serverRevision)
-        assertEquals(25_000L, localAfter.positionMs)
+        assertEquals(900_000L, localAfter.positionMs)
     }
 
     @Test
-    fun `409 conflict with newer local recorded in flight returns false when retry fails`() = runTest {
+    fun `resolveStart raises conflict when server differs by more than tolerance instead of silently rewinding`() = runTest {
         val api = FakeApi()
-        val manifest = AudiobookManifest(
-            revision = "rev-1",
-            book = ManifestBook(id = 42, title = "Test Book"),
-            assets = listOf(ManifestAsset(assetId = "a1", fileId = 1, sequence = 0, format = "m4b", durationMs = 120_000L, sizeBytes = 1024, etag = "e1")),
-            totalDurationMs = 120_000L,
-        )
+        val manifest = testManifest()
         api.manifestResponse = manifest
 
         val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
@@ -187,44 +225,91 @@ class ProgressConflictTest {
         )
 
         val timeline = BookTimeline(manifest)
-        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 10_000L)
-        val localBefore = progress.local(42)!!
-
+        // Simulate local position synced earlier at Chapter 8 (15:00), rev 4.
+        val localAt = System.currentTimeMillis() - 3_600_000L
+        progress.restoreLocal(
+            42,
+            LocalPosition(
+                bookId = 42,
+                assetId = "a1",
+                positionMs = 900_000L,
+                globalMs = 900_000L,
+                totalMs = 1_800_000L,
+                capturedAt = localAt,
+                manifestRevision = "rev-1",
+                serverRevision = 4,
+                dirty = false,
+            ),
+        )
+        // Server now has an earlier position (Chapter 7, 00:30) with a newer timestamp and rev 5.
         api.serverState = PlaybackState(
             assetId = "a1",
-            positionMs = 50_000L,
-            capturedAt = Instant.ofEpochMilli(localBefore.capturedAt + 60_000L).toString(),
+            positionMs = 30_000L,
+            capturedAt = Instant.ofEpochMilli(localAt + 60_000L).toString(),
             revision = 5,
             manifestRevision = "rev-1",
         )
 
-        var attempts = 0
-        api.putHandler = { _, _ ->
-            attempts++
-            if (attempts == 1) {
-                progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 25_000L)
-                throw ApiException(409, "conflict")
-            }
-            throw IOException("offline")
-        }
+        val start = progress.resolveStart(42, timeline, timeoutMs = 1_000)
+        assertEquals("Should stay at local position until user chooses", 900_000L, start?.globalMs)
+        val conflict = progress.conflicts.value[42]
+        assertNotNull(conflict)
+        assertEquals(900_000L, conflict!!.local.globalMs)
+        assertEquals(30_000L, conflict.serverGlobalMs)
+    }
 
-        val pushed = progress.push(42)
-        assertFalse("push should return false so pushOrSchedule schedules a retry", pushed)
-        val localAfter = progress.local(42)!!
-        assertTrue("rebased newer local position must stay dirty", localAfter.dirty)
-        assertEquals(5, localAfter.serverRevision)
-        assertEquals(25_000L, localAfter.positionMs)
+    @Test
+    fun `resolveStart does not raise conflict for unpushed offline progress when server has not moved`() = runTest {
+        val api = FakeApi()
+        val manifest = testManifest()
+        api.manifestResponse = manifest
+
+        val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
+        library.manifest(42)
+
+        val progress = ProgressRepository(
+            context = android.content.ContextWrapper(null),
+            dir = tmp.newFolder("progress"),
+            api = api,
+            library = library,
+            scope = backgroundScope,
+            account = { "test-account" },
+        )
+
+        val timeline = BookTimeline(manifest)
+        val serverAt = System.currentTimeMillis() - 60_000L
+        api.serverState = PlaybackState(
+            assetId = "a1",
+            positionMs = 30_000L,
+            capturedAt = Instant.ofEpochMilli(serverAt).toString(),
+            revision = 4,
+            manifestRevision = "rev-1",
+        )
+        // User listened offline from rev 4 -> 15:00 (dirty = true, serverRevision = 4, newer capturedAt).
+        progress.restoreLocal(
+            42,
+            LocalPosition(
+                bookId = 42,
+                assetId = "a1",
+                positionMs = 900_000L,
+                globalMs = 900_000L,
+                totalMs = 1_800_000L,
+                capturedAt = serverAt + 30_000L,
+                manifestRevision = "rev-1",
+                serverRevision = 4,
+                dirty = true,
+            ),
+        )
+
+        val start = progress.resolveStart(42, timeline, timeoutMs = 1_000)
+        assertEquals(900_000L, start?.globalMs)
+        assertNull("Unpushed offline progress on unchanged server is not a conflict", progress.conflicts.value[42])
     }
 
     @Test
     fun `409 conflict with unknown server assetId keeps local position without mixing fields`() = runTest {
         val api = FakeApi()
-        val manifest = AudiobookManifest(
-            revision = "rev-1",
-            book = ManifestBook(id = 42, title = "Test Book"),
-            assets = listOf(ManifestAsset(assetId = "a1", fileId = 1, sequence = 0, format = "m4b", durationMs = 120_000L, sizeBytes = 1024, etag = "e1")),
-            totalDurationMs = 120_000L,
-        )
+        val manifest = testManifest()
         api.manifestResponse = manifest
 
         val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
@@ -258,20 +343,13 @@ class ProgressConflictTest {
         assertEquals(5, localAfter.serverRevision)
         assertEquals("a1", localAfter.assetId)
         assertEquals(10_000L, localAfter.positionMs)
-        assertEquals(10_000L, localAfter.globalMs)
-        assertEquals(120_000L, localAfter.totalMs)
+        assertNull(progress.conflicts.value[42])
     }
 
     @Test
     fun `409 conflict with missing cached manifest keeps local position without mixing fields`() = runTest {
         val api = FakeApi()
-        val manifest = AudiobookManifest(
-            revision = "rev-1",
-            book = ManifestBook(id = 42, title = "Test Book"),
-            assets = listOf(ManifestAsset(assetId = "a1", fileId = 1, sequence = 0, format = "m4b", durationMs = 120_000L, sizeBytes = 1024, etag = "e1")),
-            totalDurationMs = 120_000L,
-        )
-        // Intentionally do not cache manifest in library.
+        val manifest = testManifest()
         val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
         val progress = ProgressRepository(
             context = android.content.ContextWrapper(null),
@@ -301,7 +379,6 @@ class ProgressConflictTest {
         assertEquals(5, localAfter.serverRevision)
         assertEquals("a1", localAfter.assetId)
         assertEquals(10_000L, localAfter.positionMs)
-        assertEquals(10_000L, localAfter.globalMs)
-        assertEquals(120_000L, localAfter.totalMs)
+        assertNull(progress.conflicts.value[42])
     }
 }

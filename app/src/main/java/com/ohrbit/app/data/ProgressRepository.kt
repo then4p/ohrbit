@@ -10,6 +10,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.ohrbit.app.DiagLog
 import com.ohrbit.app.OhrbitApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,8 +51,25 @@ data class LocalPosition(
     val fraction: Float get() = if (totalMs > 0) (globalMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
 }
 
+/** A mismatch between this device's saved position and the server's, waiting for the user to choose. */
+data class ProgressConflict(
+    val bookId: Int,
+    val bookTitle: String,
+    val local: LocalPosition,
+    val server: PlaybackState,
+    val serverGlobalMs: Long,
+    val localChapter: String?,
+    val serverChapter: String?,
+    val totalMs: Long,
+)
+
+enum class ConflictChoice { Local, Server }
+
 object ProgressMerge {
     enum class Winner { Local, Server, None }
+
+    /** Positions within this tolerance are treated as matching rather than conflicting. */
+    const val CONFLICT_TOLERANCE_MS = 10_000L
 
     /** The most recent position wins, whichever device it came from. Ties keep the local one. */
     fun choose(local: LocalPosition?, server: PlaybackState?): Winner = when {
@@ -60,6 +78,17 @@ object ProgressMerge {
         local == null -> Winner.Server
         parseInstant(server.capturedAt) > local.capturedAt -> Winner.Server
         else -> Winner.Local
+    }
+
+    /**
+     * True when [local] and [server] disagree meaningfully and neither should silently overwrite the
+     * other. Unpushed offline progress on a server that hasn't moved is not a conflict.
+     */
+    fun isConflict(local: LocalPosition, server: PlaybackState, serverGlobalMs: Long): Boolean {
+        if (kotlin.math.abs(serverGlobalMs - local.globalMs) <= CONFLICT_TOLERANCE_MS) return false
+        val serverAt = parseInstant(server.capturedAt)
+        val serverUnchangedOffline = local.dirty && server.revision == local.serverRevision && local.capturedAt >= serverAt
+        return !serverUnchangedOffline
     }
 
     fun parseInstant(iso: String): Long = runCatching { Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
@@ -94,6 +123,8 @@ class ProgressRepository(
 
     private val _positions = MutableStateFlow<Map<Int, LocalPosition>>(emptyMap())
     val positions: StateFlow<Map<Int, LocalPosition>> = _positions.asStateFlow()
+    private val _conflicts = MutableStateFlow<Map<Int, ProgressConflict>>(emptyMap())
+    val conflicts: StateFlow<Map<Int, ProgressConflict>> = _conflicts.asStateFlow()
     private val pushLock = Mutex()
     private val versionsLock = Mutex()
 
@@ -193,49 +224,146 @@ class ProgressRepository(
     }
 
     /**
-     * Where to start a book: the newer of this device's position and the server's. Falls back to
-     * the local position when offline. Adopts the server's revision so the next push won't conflict.
+     * Where to start a book: adopts the server's position when this device has none, keeps local
+     * when offline or matching, and records a [ProgressConflict] when local and server disagree
+     * so the user can choose instead of silently losing progress.
      */
     suspend fun resolveStart(bookId: Int, timeline: BookTimeline, timeoutMs: Long = 800): LocalPosition? {
         val local = local(bookId)
         // The server may know a newer position (another device), but don't hold up playback for
         // long: away from home a LAN-only server would otherwise stall until the connection times out.
         val server = try {
-            withTimeoutOrNull(timeoutMs) { api.playbackState(bookId) } ?: return local
+            withTimeoutOrNull(timeoutMs) { api.playbackState(bookId) } ?: run {
+                DiagLog.i("Progress", "resolveStart book=$bookId server=null/timeout -> keep local=${local?.globalMs}")
+                return local
+            }
         } catch (e: IOException) {
+            DiagLog.w("Progress", "resolveStart book=$bookId failed -> keep local=${local?.globalMs}", e)
             return local
         }
-        return when (ProgressMerge.choose(local, server)) {
-            ProgressMerge.Winner.None -> null
-            ProgressMerge.Winner.Local -> {
-                if (local != null && local.serverRevision != server.revision) {
-                    val rebased = local.copy(serverRevision = server.revision)
-                    _positions.value = store.update { it + (bookId to rebased) }
-                    rebased
-                } else local
-            }
-            ProgressMerge.Winner.Server -> {
-                val idx = timeline.indexOfAsset(server.assetId)
-                if (idx < 0) return local
+        if (local == null) {
+            val idx = timeline.indexOfAsset(server.assetId)
+            if (idx < 0) return null
+            val adopted = LocalPosition(
+                bookId = bookId,
+                assetId = server.assetId,
+                positionMs = server.positionMs,
+                globalMs = timeline.toGlobal(idx, server.positionMs),
+                totalMs = timeline.totalMs,
+                capturedAt = ProgressMerge.parseInstant(server.capturedAt),
+                manifestRevision = server.manifestRevision,
+                serverRevision = server.revision,
+                dirty = false,
+            )
+            _positions.value = store.update { it + (bookId to adopted) }
+            DiagLog.i("Progress", "resolveStart book=$bookId adopted server (no local) globalMs=${adopted.globalMs} rev=${server.revision}")
+            return adopted
+        }
+        val idx = timeline.indexOfAsset(server.assetId)
+        if (idx < 0) {
+            DiagLog.w("Progress", "resolveStart book=$bookId unknown server assetId=${server.assetId} -> keep local=${local.globalMs}")
+            return local
+        }
+        val serverGlobalMs = timeline.toGlobal(idx, server.positionMs)
+        if (ProgressMerge.isConflict(local, server, serverGlobalMs)) {
+            val conflict = buildConflict(bookId, local, server, timeline, serverGlobalMs)
+            _conflicts.value = _conflicts.value + (bookId to conflict)
+            DiagLog.i(
+                "Progress",
+                "resolveStart book=$bookId CONFLICT local=${local.globalMs}ms(dirty=${local.dirty},rev=${local.serverRevision},at=${local.capturedAt}) " +
+                    "vs server=${serverGlobalMs}ms(rev=${server.revision},at=${server.capturedAt})",
+            )
+            return local
+        }
+        return if (local.serverRevision != server.revision) {
+            val rebased = local.copy(serverRevision = server.revision)
+            _positions.value = store.update { it + (bookId to rebased) }
+            DiagLog.i("Progress", "resolveStart book=$bookId match -> rebased rev=${server.revision} local=${local.globalMs}ms")
+            rebased
+        } else {
+            DiagLog.i("Progress", "resolveStart book=$bookId match -> keep local=${local.globalMs}ms rev=${local.serverRevision}")
+            local
+        }
+    }
+
+    private fun buildConflict(
+        bookId: Int,
+        local: LocalPosition,
+        server: PlaybackState,
+        timeline: BookTimeline,
+        serverGlobalMs: Long,
+    ): ProgressConflict {
+        val localCh = timeline.chapters.getOrNull(timeline.chapterIndexAt(local.globalMs))?.title
+        val serverCh = timeline.chapters.getOrNull(timeline.chapterIndexAt(serverGlobalMs))?.title
+        val title = timeline.manifest.book.title.ifBlank { library.cachedCard(bookId)?.displayTitle.orEmpty() }
+        return ProgressConflict(
+            bookId = bookId,
+            bookTitle = title,
+            local = local,
+            server = server,
+            serverGlobalMs = serverGlobalMs,
+            localChapter = localCh,
+            serverChapter = serverCh,
+            totalMs = timeline.totalMs,
+        )
+    }
+
+    /** Applies the user's choice for a pending [ProgressConflict]. Returns the resulting position. */
+    suspend fun resolveConflict(bookId: Int, choice: ConflictChoice): LocalPosition? {
+        val conflict = _conflicts.value[bookId] ?: return local(bookId)
+        _conflicts.value = _conflicts.value - bookId
+        return when (choice) {
+            ConflictChoice.Server -> {
                 val adopted = LocalPosition(
                     bookId = bookId,
-                    assetId = server.assetId,
-                    positionMs = server.positionMs,
-                    globalMs = timeline.toGlobal(idx, server.positionMs),
-                    totalMs = timeline.totalMs,
-                    capturedAt = ProgressMerge.parseInstant(server.capturedAt),
-                    manifestRevision = server.manifestRevision,
-                    serverRevision = server.revision,
+                    assetId = conflict.server.assetId,
+                    positionMs = conflict.server.positionMs,
+                    globalMs = conflict.serverGlobalMs,
+                    totalMs = conflict.totalMs,
+                    capturedAt = ProgressMerge.parseInstant(conflict.server.capturedAt),
+                    manifestRevision = conflict.server.manifestRevision,
+                    serverRevision = conflict.server.revision,
                     dirty = false,
                 )
                 _positions.value = store.update { it + (bookId to adopted) }
+                DiagLog.i("Progress", "resolveConflict book=$bookId choice=Server globalMs=${adopted.globalMs} rev=${adopted.serverRevision}")
                 adopted
             }
+            ConflictChoice.Local -> {
+                val serverAt = ProgressMerge.parseInstant(conflict.server.capturedAt)
+                val now = maxOf(System.currentTimeMillis(), serverAt + 1_000L)
+                var rebased: LocalPosition? = null
+                _positions.value = store.update { all ->
+                    val current = all[bookId] ?: conflict.local
+                    val next = current.copy(
+                        capturedAt = now,
+                        serverRevision = conflict.server.revision,
+                        dirty = true,
+                        operationId = UUID.randomUUID().toString(),
+                    )
+                    rebased = next
+                    all + (bookId to next)
+                }
+                DiagLog.i("Progress", "resolveConflict book=$bookId choice=Local globalMs=${rebased?.globalMs} baseRev=${conflict.server.revision}")
+                pushOrSchedule(bookId)
+                rebased
+            }
+        }
+    }
+
+    fun dismissConflict(bookId: Int) {
+        if (bookId in _conflicts.value) {
+            _conflicts.value = _conflicts.value - bookId
+            DiagLog.i("Progress", "dismissConflict book=$bookId")
         }
     }
 
     /** Push one book's position. Returns false when it should be retried later (offline). */
     suspend fun push(bookId: Int): Boolean {
+        if (bookId in _conflicts.value) {
+            DiagLog.i("Progress", "push book=$bookId skipped (conflict awaiting user choice)")
+            return true
+        }
         var versionsToSync: Pair<LocalPosition, AudiobookManifest>? = null
         val ok = pushLock.withLock {
             var p = local(bookId) ?: return@withLock true
@@ -255,40 +383,65 @@ class ProgressRepository(
                         ),
                     )
                     markPushed(bookId, p, saved.revision)
+                    DiagLog.i("Progress", "push book=$bookId ok globalMs=${p.globalMs} rev=${saved.revision}")
                     if (manifest != null) versionsToSync = p to manifest
                     return@withLock true
                 } catch (e: ApiException) {
                     when (e.code) {
                         409 -> {
-                            // Someone else (another device) saved in between. Newest position wins.
-                            val server = try { api.playbackState(bookId) } catch (_: IOException) { return@withLock false }
+                            // Someone else (another device) saved in between.
+                            val server = try { api.playbackState(bookId) } catch (io: IOException) {
+                                DiagLog.w("Progress", "push book=$bookId 409 follow-up GET failed", io)
+                                return@withLock false
+                            }
                             if (server == null) {
                                 base = 0
-                            } else if (ProgressMerge.parseInstant(server.capturedAt) > p.capturedAt) {
-                                if (adoptServerPosition(bookId, p, server)) return@withLock true
-                                // A newer local position was recorded while the 409 was in flight and
-                                // rebased onto server.revision: reload it and retry with the new base.
-                                val latest = local(bookId) ?: return@withLock true
-                                if (!latest.dirty) return@withLock true
-                                p = latest
-                                base = latest.serverRevision
                             } else {
-                                base = server.revision
+                                val latest = local(bookId) ?: return@withLock true
+                                val timeline = library.cachedManifest(bookId)?.let(::BookTimeline)
+                                val idx = timeline?.indexOfAsset(server.assetId) ?: -1
+                                if (timeline != null && idx >= 0) {
+                                    val serverGlobalMs = timeline.toGlobal(idx, server.positionMs)
+                                    if (kotlin.math.abs(serverGlobalMs - latest.globalMs) > ProgressMerge.CONFLICT_TOLERANCE_MS) {
+                                        val conflict = buildConflict(bookId, latest, server, timeline, serverGlobalMs)
+                                        _conflicts.value = _conflicts.value + (bookId to conflict)
+                                        DiagLog.i(
+                                            "Progress",
+                                            "push book=$bookId 409 CONFLICT local=${latest.globalMs}ms vs server=${serverGlobalMs}ms rev=${server.revision}",
+                                        )
+                                        return@withLock true
+                                    } else {
+                                        // Positions agree within tolerance: rebase and retry cleanly.
+                                        p = latest
+                                        base = server.revision
+                                    }
+                                } else {
+                                    // Cached manifest missing or doesn't include server.assetId: keep local and mark clean.
+                                    DiagLog.w("Progress", "push book=$bookId 409 unknown assetId=${server.assetId} or missing manifest -> keep local")
+                                    markPushed(bookId, latest, server.revision)
+                                    return@withLock true
+                                }
                             }
                         }
                         412 -> {
                             // The book's files changed on the server; this position no longer applies.
+                            DiagLog.w("Progress", "push book=$bookId 412 manifest changed -> refreshing manifest")
                             library.manifest(bookId)
                             markPushed(bookId, p, p.serverRevision)
                             return@withLock true
                         }
-                        401 -> return@withLock false
+                        401 -> {
+                            DiagLog.w("Progress", "push book=$bookId 401 unauthorized")
+                            return@withLock false
+                        }
                         else -> {
+                            DiagLog.w("Progress", "push book=$bookId HTTP ${e.code}: ${e.message}")
                             if (e.code in 400..499) { markPushed(bookId, p, p.serverRevision); return@withLock true }
                             return@withLock false
                         }
                     }
-                } catch (_: IOException) {
+                } catch (io: IOException) {
+                    DiagLog.w("Progress", "push book=$bookId IO error", io)
                     return@withLock false
                 }
             }
@@ -313,50 +466,6 @@ class ProgressRepository(
         return ok
     }
 
-    /**
-     * Adopts [server]'s position when nothing newer was recorded locally while the push was in flight.
-     * Returns true when the stored position is now clean, or false when a newer local position was
-     * rebased onto [server]'s revision and still needs to be pushed.
-     */
-    private suspend fun adoptServerPosition(bookId: Int, pushed: LocalPosition, server: PlaybackState): Boolean {
-        val timeline = library.cachedManifest(bookId)?.let(::BookTimeline)
-        val idx = timeline?.indexOfAsset(server.assetId) ?: -1
-        var clean = true
-        _positions.value = store.update { all ->
-            val current = all[bookId] ?: return@update all
-            val unchanged = current.capturedAt == pushed.capturedAt && current.positionMs == pushed.positionMs
-            val next = if (unchanged) {
-                if (timeline != null && idx >= 0) {
-                    LocalPosition(
-                        bookId = bookId,
-                        assetId = server.assetId,
-                        positionMs = server.positionMs,
-                        globalMs = timeline.toGlobal(idx, server.positionMs),
-                        totalMs = timeline.totalMs,
-                        capturedAt = ProgressMerge.parseInstant(server.capturedAt),
-                        manifestRevision = server.manifestRevision,
-                        serverRevision = server.revision,
-                        dirty = false,
-                    )
-                } else {
-                    // Cached manifest is missing or doesn't include server.assetId: never mix
-                    // server assetId/positionMs with old local globalMs/totalMs; keep local and mark clean.
-                    current.copy(serverRevision = server.revision, dirty = false)
-                }
-            } else {
-                // A newer local position was recorded while the 409 was in flight: keep it, rebase, and keep dirty.
-                clean = false
-                current.copy(
-                    serverRevision = server.revision,
-                    dirty = true,
-                    operationId = UUID.randomUUID().toString(),
-                )
-            }
-            all + (bookId to next)
-        }
-        return clean
-    }
-
     private suspend fun markPushed(bookId: Int, pushed: LocalPosition, revision: Int) {
         _positions.value = store.update { all ->
             val current = all[bookId] ?: return@update all
@@ -372,7 +481,9 @@ class ProgressRepository(
 
     /** Forgets this device's position for a book, so nothing gets pushed back after a reset. */
     suspend fun forget(bookId: Int) {
+        _conflicts.value = _conflicts.value - bookId
         _positions.value = store.update { it - bookId }
+        DiagLog.i("Progress", "forget book=$bookId")
     }
 
     internal suspend fun restoreLocal(bookId: Int, position: LocalPosition?) {
@@ -380,7 +491,9 @@ class ProgressRepository(
     }
 
     suspend fun clear() {
+        _conflicts.value = emptyMap()
         _positions.value = store.update { emptyMap() }
+        DiagLog.i("Progress", "clear all local positions")
     }
 
     companion object {
@@ -396,6 +509,7 @@ class ProgressRepository(
 
 class ProgressSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        DiagLog.i("SyncWorker", "doWork start")
         val c = (applicationContext as OhrbitApp).container
         // Every signed-in provider, not just the shown one: positions saved before a switch still get pushed.
         var ok = true
@@ -403,6 +517,7 @@ class ProgressSyncWorker(context: Context, params: WorkerParameters) : Coroutine
             if (c.sessions.sessionFor(p) == null || c.sessions.needsReauthFor(p)) continue
             if (!c.spaceFor(p).progress.pushAll()) ok = false
         }
+        DiagLog.i("SyncWorker", "doWork done ok=$ok")
         return if (ok) Result.success() else Result.retry()
     }
 }

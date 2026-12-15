@@ -21,6 +21,7 @@ import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.ohrbit.app.DiagLog
 import com.ohrbit.app.OhrbitApp
 import com.ohrbit.app.MainActivity
 import com.google.common.util.concurrent.ListenableFuture
@@ -40,6 +41,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagLog.i("Service", "PlaybackService.onCreate")
         // Updated synchronously by ExoPlayer's own listener (no 500ms ticker lag) and read safely
         // from ExoPlayer's loader thread by PatientLoadErrorPolicy.
         val playerBuffering = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -143,6 +145,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
+        DiagLog.i("Service", "onTaskRemoved playWhenReady=${player?.playWhenReady} items=${player?.mediaItemCount}")
         // Swiping the app away while paused ends the session; while playing, keep listening.
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             container.playback.saveNow()
@@ -151,6 +154,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        DiagLog.i("Service", "PlaybackService.onDestroy")
         container.playback.detach()
         session?.run {
             player.release()
@@ -168,6 +172,7 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            DiagLog.i("Service", "onPlaybackResumption isForPlayback=$isForPlayback")
             container.playback.resumptionItems() ?: throw UnsupportedOperationException("Nothing to resume")
         }
     }
