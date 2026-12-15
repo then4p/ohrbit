@@ -474,11 +474,14 @@ class AudiobookshelfApi(
         val items = items()
         val prog = progressMap()
         val idMap = ids.idsOf(items.map { it.id })
-        val entries = items.map { item ->
-            val p = prog[item.id]
-            AbsQuery.entry(AbsMapping.card(idMap.getValue(item.id), item, p), p)
+        // Filtering and sorting the whole catalogue happens here, not on the server: keep it off the main thread.
+        return withContext(Dispatchers.Default) {
+            val entries = items.map { item ->
+                val p = prog[item.id]
+                AbsQuery.entry(AbsMapping.card(idMap.getValue(item.id), item, p), p)
+            }
+            AbsQuery.run(entries, query)
         }
-        return AbsQuery.run(entries, query)
     }
 
     private fun key(id: Int): String = ids.keyOf(id) ?: throw ApiException(404, "Unknown book")
@@ -519,10 +522,11 @@ class AudiobookshelfApi(
         val at = ProgressMerge.parseInstant(state.capturedAt).takeIf { it > 0 } ?: now()
         // Audiobookshelf saves whatever it is sent, so a device that missed newer progress would
         // drag it back: refuse like BookOrbit does when the server moved past the revision this save is based on.
-        val current = playbackState(bookId)?.revision ?: 0
+        val before = serverProgress(bookId)
+        val current = before?.takeIf { it.currentTime > 0 || it.isFinished }?.let { (it.lastUpdate / 1000).toInt() } ?: 0
         if (current != state.baseRevision) throw ApiException(409, "Progress changed on the server")
         val itemKey = key(bookId)
-        val cached = progress?.byItem?.get(itemKey)
+        val cached = before ?: progress?.byItem?.get(itemKey)
         // Send isFinished:true at the end, and isFinished:false only when restarting a book that
         // was already finished before this position was captured; omit it otherwise so a stale
         // queued offline push doesn't un-finish a book marked finished on another device.
@@ -530,9 +534,12 @@ class AudiobookshelfApi(
         val finishedJson = if (includeFinished) ""","isFinished":$finished""" else ""
         val body = """{"currentTime":${globalMs / 1000.0},"duration":${total / 1000.0},"progress":$fraction$finishedJson}"""
         send("PATCH", "/api/me/progress/$itemKey", body)
-        progress = null
         // The revision is the server's own time of this save, which the next sync will compare against.
-        val savedAt = try { serverProgress(bookId)?.lastUpdate } catch (e: java.io.IOException) { null } ?: at
+        val saved = try { serverProgress(bookId) } catch (e: java.io.IOException) { null }
+        // Update this one book in the cached progress rather than dropping it all: the next library
+        // query would otherwise download every book's progress again.
+        progress = if (saved != null) progress?.let { Progress(it.byItem + (itemKey to saved), it.at) } else null
+        val savedAt = saved?.lastUpdate ?: at
         return PlaybackState(state.assetId, state.positionMs, fraction * 100, finished, AbsMapping.iso(savedAt), (savedAt / 1000).toInt(), manifest.revision)
     }
 
@@ -570,8 +577,11 @@ class AudiobookshelfApi(
 
     // --- HTTP ---
 
-    private suspend fun <T> get(path: String, serializer: KSerializer<T>): T =
-        AppJson.decodeFromString(serializer, send("GET", path, null))
+    /** Parsed off the main thread: catalogue responses can be large. */
+    private suspend fun <T> get(path: String, serializer: KSerializer<T>): T {
+        val text = send("GET", path, null)
+        return withContext(Dispatchers.Default) { AppJson.decodeFromString(serializer, text) }
+    }
 
     private suspend fun send(method: String, path: String, json: String?): String = withContext(Dispatchers.IO) {
         val body = json?.toRequestBody(JSON) ?: if (method == "GET") null else ByteArray(0).toRequestBody(null)

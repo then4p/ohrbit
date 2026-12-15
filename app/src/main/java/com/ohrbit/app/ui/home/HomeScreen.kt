@@ -169,14 +169,21 @@ fun HomeScreen(navigator: Navigator) {
     val c = appContainer()
     val vm: HomeViewModel = viewModel { HomeViewModel(c) }
     val state by vm.state.collectAsStateWithLifecycle()
-    val positions by c.progress.positions.collectAsStateWithLifecycle()
+    val positions = c.progress.positions.collectAsStateWithLifecycle()
     val nowPlaying by com.ohrbit.app.ui.common.rememberPlayingBook()
     val session by c.sessions.session.collectAsStateWithLifecycle()
     val needsReauth by c.sessions.needsReauth.collectAsStateWithLifecycle()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
 
     // Re-read progress when playback pauses, so "Continue listening" reorders itself.
-    LaunchedEffect(nowPlaying?.isPlaying) { if (nowPlaying?.isPlaying == false && state.content != null) vm.refresh() }
+    // Waits for the moment after a pause, when the player is usually closing, so the sync's work
+    // doesn't land in the middle of that animation; playing again within it skips the sync.
+    LaunchedEffect(nowPlaying?.isPlaying) {
+        if (nowPlaying?.isPlaying == false && state.content != null) {
+            kotlinx.coroutines.delay(PAUSE_SYNC_DELAY_MS)
+            vm.refresh()
+        }
+    }
 
     val content = state.content
     // Banners go right under each layout's header.
@@ -224,7 +231,7 @@ fun HomeScreen(navigator: Navigator) {
             else content.copy(continueListening = listOf(current) + content.continueListening.filter { it.id != npId })
         }
         val ui = HomeUi(
-            content = ordered, positions = positions,
+            content = ordered, positionsState = positions,
             nowPlayingId = nowPlaying?.bookId, isPlaying = nowPlaying?.isPlaying == true,
             openBook = navigator.openBook, openSettings = navigator.openSettings,
             play = { card ->
@@ -423,3 +430,6 @@ internal fun SyncAvatar(onClick: () -> Unit) {
         }
     }
 }
+
+/** How long Home waits after playback pauses before syncing. */
+private const val PAUSE_SYNC_DELAY_MS = 1_500L

@@ -413,9 +413,16 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
         }
     }
 
-    override suspend fun queryBooks(query: BookQuery): BooksPage = AbsQuery.run(books().map(GrimmoryMapping::entry), query)
+    override suspend fun queryBooks(query: BookQuery): BooksPage {
+        val books = books()
+        // Filtering and sorting the whole catalogue happens here, not on the server: keep it off the main thread.
+        return withContext(Dispatchers.Default) { AbsQuery.run(books.map(GrimmoryMapping::entry), query) }
+    }
 
     private suspend fun book(id: Int): GrimmoryBook = get("/books/$id?withDescription=true", GrimmoryBook.serializer())
+
+    /** The book without its description, for reading progress, which is done on every save. */
+    private suspend fun progressOf(id: Int): GrimmoryBook = get("/books/$id", GrimmoryBook.serializer())
 
     override suspend fun bookDetail(id: Int): BookDetail = GrimmoryMapping.detail(book(id))
 
@@ -430,7 +437,7 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
     // --- Progress ---
 
     override suspend fun playbackState(bookId: Int): PlaybackState? =
-        GrimmoryMapping.playbackState(book(bookId), manifestFor(bookId))
+        GrimmoryMapping.playbackState(progressOf(bookId), manifestFor(bookId))
 
     override suspend fun putPlaybackState(bookId: Int, state: PutPlaybackState): PlaybackState {
         val manifest = manifestFor(bookId)
@@ -448,9 +455,12 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
         val current = playbackState(bookId)?.revision ?: 0
         if (current != state.baseRevision) throw ApiException(409, "Progress changed on the server")
         send("POST", "/books/progress", GrimmoryMapping.progressBody(bookId.toLong(), fileId, manifest, idx, state.positionMs, pct))
-        catalogue = null
+        val saved = try { progressOf(bookId) } catch (e: java.io.IOException) { null }
+        // Update this one book in the cached catalogue rather than dropping it: the next library
+        // query would otherwise download the whole catalogue again.
+        catalogue = if (saved != null) catalogue?.let { c -> Catalogue(c.books.map { if (it.id == saved.id) saved else it }, c.at) } else null
         // The revision is the server's own time of this save, which the next sync will compare against.
-        (try { playbackState(bookId) } catch (e: java.io.IOException) { null })?.let { return it.copy(assetId = state.assetId, positionMs = state.positionMs) }
+        saved?.let { GrimmoryMapping.playbackState(it, manifest) }?.let { return it.copy(assetId = state.assetId, positionMs = state.positionMs) }
         val at = ProgressMerge.parseInstant(state.capturedAt).takeIf { it > 0 } ?: now()
         return PlaybackState(state.assetId, state.positionMs, pct, finished, AbsMapping.iso(at), (at / 1000).toInt(), manifest.revision)
     }
@@ -490,8 +500,11 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
 
     // --- HTTP ---
 
-    private suspend fun <T> get(path: String, serializer: KSerializer<T>): T =
-        AppJson.decodeFromString(serializer, send("GET", path, null))
+    /** Parsed off the main thread: catalogue responses can be large. */
+    private suspend fun <T> get(path: String, serializer: KSerializer<T>): T {
+        val text = send("GET", path, null)
+        return withContext(Dispatchers.Default) { AppJson.decodeFromString(serializer, text) }
+    }
 
     private suspend fun send(method: String, path: String, json: String?): String = withContext(Dispatchers.IO) {
         val body = json?.toRequestBody(JSON) ?: if (method == "GET") null else ByteArray(0).toRequestBody(null)

@@ -67,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -187,11 +188,12 @@ class LibraryViewModel(private val c: AppContainer) : ViewModel() {
 /** What every library layout needs. */
 private class LibraryUi(
     val state: LibraryState,
-    val positions: Map<Int, LocalPosition>,
+    /** Read by each tile, not by the screen: saving a position then redraws that book's tile only. */
+    val positions: State<Map<Int, LocalPosition>>,
     val downloads: Map<Int, BookDownload>,
     val open: (Int) -> Unit,
 ) {
-    fun progress(card: BookCard): Float? = progressOf(card, positions[card.id])
+    fun progress(card: BookCard): Float? = progressOf(card, positions.value[card.id])
     fun downloaded(card: BookCard) = downloads[card.id]?.state == BookDownload.State.Completed
 }
 
@@ -200,7 +202,7 @@ fun LibraryScreen(navigator: Navigator) {
     val c = appContainer()
     val vm: LibraryViewModel = viewModel { LibraryViewModel(c) }
     val state by vm.state.collectAsStateWithLifecycle()
-    val positions by c.progress.positions.collectAsStateWithLifecycle()
+    val positions = c.progress.positions.collectAsStateWithLifecycle()
     val downloads by c.downloads.books.collectAsStateWithLifecycle()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val ui = LibraryUi(state, positions, downloads, navigator.openBook)
@@ -399,7 +401,7 @@ private fun WallView(ui: LibraryUi, columns: Int, loadMore: () -> Unit, setColum
 private fun WallTile(ui: LibraryUi, card: BookCard, columns: Int, badge: String? = null) {
     val scheme = MaterialTheme.colorScheme
     val radius = when (columns) { 2 -> 8.dp; 3 -> 8.dp; else -> 6.dp }
-    val progress = ui.progress(card)
+    val progress = rememberProgress(ui, card).value
     Column(Modifier.clip(RoundedCornerShape(radius)).bookClick(card) { ui.open(card.id) }) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(radius))) {
             BookCover(
@@ -471,7 +473,7 @@ private fun ListView(ui: LibraryUi, grouped: Boolean, loadMore: () -> Unit) {
 @Composable
 private fun ListRow(ui: LibraryUi, card: BookCard, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val progress = ui.progress(card)
+    val progress = rememberProgress(ui, card).value
     val download = ui.downloads[card.id]
     Row(
         modifier.fillMaxWidth().bookClick(card) { ui.open(card.id) }.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -574,3 +576,8 @@ private fun ShelvesView(ui: LibraryUi, columns: Int, loadMore: () -> Unit, setCo
         }
     }
 }
+
+/** [card]'s progress, changing only when that book's does, not when another book's position is saved. */
+@Composable
+private fun rememberProgress(ui: LibraryUi, card: BookCard): State<Float?> =
+    remember(ui.positions, card) { derivedStateOf { ui.progress(card) } }

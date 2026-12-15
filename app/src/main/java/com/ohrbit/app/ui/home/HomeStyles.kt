@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -96,7 +97,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 /** Everything a home layout needs: the data and what tapping things does. */
 class HomeUi(
     val content: HomeContent,
-    val positions: Map<Int, LocalPosition>,
+    /** Read where a book's progress is drawn, not by the screen, so saving a position doesn't redraw all of Home. */
+    private val positionsState: State<Map<Int, LocalPosition>>,
     val nowPlayingId: Int?,
     val isPlaying: Boolean,
     val openBook: (Int) -> Unit,
@@ -106,6 +108,7 @@ class HomeUi(
     /** The signed-out and offline banners, placed under each layout's header. */
     val notices: LazyListScope.() -> Unit,
 ) {
+    val positions: Map<Int, LocalPosition> get() = positionsState.value
     val hero: BookCard? get() = content.continueListening.firstOrNull()
     fun progress(card: BookCard): Float? = progressOf(card, positions[card.id])
     fun playing(card: BookCard) = nowPlayingId == card.id && isPlaying

@@ -19,6 +19,8 @@
 #   make emulator-down  shut the emulator down
 #   make screenshot     save a screenshot of the emulator to screenshots/<time>.png (or SHOT=path.png)
 #   make test-device   run the self-contained device tests on an emulator (starts one if needed; no Docker servers needed)
+#   make test-server SERVER_TESTS=com.ohrbit.app.PauseBackJankTest
+#                      measure main-thread work after pausing and going back (results: adb logcat -d -s OhrbitPerf)
 #   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
 #                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.TwoFormatsServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest,com.ohrbit.app.ProgressSyncServerTest,com.ohrbit.app.ProgressConflictServerTest,com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest,com.ohrbit.app.ConflictNotificationsDeviceTest
 #
