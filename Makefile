@@ -20,7 +20,7 @@
 #   make screenshot     save a screenshot of the emulator to screenshots/<time>.png (or SHOT=path.png)
 #   make test-device   run the self-contained device tests on an emulator (starts one if needed; no Docker servers needed)
 #   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
-#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.TwoFormatsServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest,com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest
+#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.TwoFormatsServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest,com.ohrbit.app.ProgressSyncServerTest,com.ohrbit.app.ProgressConflictServerTest,com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest,com.ohrbit.app.ConflictNotificationsDeviceTest
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
 # Audiobookshelf and Grimmory work the same way (emulator addresses 10.0.2.2:13378 and 10.0.2.2:6060).
@@ -60,7 +60,7 @@ SERIAL_CMD  = $(ADB) devices | awk '/^emulator-[0-9]+\tdevice/{print $$1; exit}'
 EMULATOR    := $(SDK)/emulator/emulator
 ADB         := $(SDK)/platform-tools/adb
 SERVER_TESTS ?= com.ohrbit.app.ResetProgressServerTest
-DEVICE_TESTS ?= com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest
+DEVICE_TESTS ?= com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest,com.ohrbit.app.ConflictNotificationsDeviceTest
 
 .PHONY: help books server-up server-down server-reset server-logs scan test-device test-server abs-up abs-down abs-reset abs-logs abs-scan grimmory-up grimmory-down grimmory-reset grimmory-logs grimmory-scan emulator-up emulator-down screenshot
 help:

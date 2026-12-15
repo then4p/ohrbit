@@ -66,29 +66,29 @@ data class ProgressConflict(
 enum class ConflictChoice { Local, Server }
 
 object ProgressMerge {
-    enum class Winner { Local, Server, None }
-
     /** Positions within this tolerance are treated as matching rather than conflicting. */
     const val CONFLICT_TOLERANCE_MS = 10_000L
 
-    /** The most recent position wins, whichever device it came from. Ties keep the local one. */
-    fun choose(local: LocalPosition?, server: PlaybackState?): Winner = when {
-        local == null && server == null -> Winner.None
-        server == null -> Winner.Local
-        local == null -> Winner.Server
-        parseInstant(server.capturedAt) > local.capturedAt -> Winner.Server
-        else -> Winner.Local
+    enum class Decision {
+        /** Same place, give or take [CONFLICT_TOLERANCE_MS]. */
+        Match,
+        /** The server hasn't changed since this device last synced: this device's position stands. */
+        KeepLocal,
+        /** Only the server moved, and forward: another device listened further. */
+        AdoptServer,
+        /** Both moved, or the server went back: the listener chooses. */
+        Conflict,
     }
 
     /**
-     * True when [local] and [server] disagree meaningfully and neither should silently overwrite the
-     * other. Unpushed offline progress on a server that hasn't moved is not a conflict.
+     * How to reconcile this device's position with the server's. Revisions, not timestamps, tell
+     * who moved: the two sides' clocks can't be compared. Going back is never done silently.
      */
-    fun isConflict(local: LocalPosition, server: PlaybackState, serverGlobalMs: Long): Boolean {
-        if (kotlin.math.abs(serverGlobalMs - local.globalMs) <= CONFLICT_TOLERANCE_MS) return false
-        val serverAt = parseInstant(server.capturedAt)
-        val serverUnchangedOffline = local.dirty && server.revision == local.serverRevision && local.capturedAt >= serverAt
-        return !serverUnchangedOffline
+    fun decide(local: LocalPosition, server: PlaybackState, serverGlobalMs: Long): Decision = when {
+        kotlin.math.abs(serverGlobalMs - local.globalMs) <= CONFLICT_TOLERANCE_MS -> Decision.Match
+        server.revision == local.serverRevision -> Decision.KeepLocal
+        !local.dirty && serverGlobalMs > local.globalMs -> Decision.AdoptServer
+        else -> Decision.Conflict
     }
 
     fun parseInstant(iso: String): Long = runCatching { Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
@@ -224,9 +224,8 @@ class ProgressRepository(
     }
 
     /**
-     * Where to start a book: adopts the server's position when this device has none, keeps local
-     * when offline or matching, and records a [ProgressConflict] when local and server disagree
-     * so the user can choose instead of silently losing progress.
+     * Where to start a book, following [ProgressMerge.decide]. Keeps local when offline; records a
+     * [ProgressConflict] for the user to settle instead of silently losing progress either way.
      */
     suspend fun resolveStart(bookId: Int, timeline: BookTimeline, timeoutMs: Long = 800): LocalPosition? {
         val local = local(bookId)
@@ -244,20 +243,8 @@ class ProgressRepository(
         if (local == null) {
             val idx = timeline.indexOfAsset(server.assetId)
             if (idx < 0) return null
-            val adopted = LocalPosition(
-                bookId = bookId,
-                assetId = server.assetId,
-                positionMs = server.positionMs,
-                globalMs = timeline.toGlobal(idx, server.positionMs),
-                totalMs = timeline.totalMs,
-                capturedAt = ProgressMerge.parseInstant(server.capturedAt),
-                manifestRevision = server.manifestRevision,
-                serverRevision = server.revision,
-                dirty = false,
-            )
-            _positions.value = store.update { it + (bookId to adopted) }
-            DiagLog.i("Progress", "resolveStart book=$bookId adopted server (no local) globalMs=${adopted.globalMs} rev=${server.revision}")
-            return adopted
+            DiagLog.i("Progress", "resolveStart book=$bookId adopted server (no local) rev=${server.revision}")
+            return adopt(bookId, server, timeline, idx)
         }
         val idx = timeline.indexOfAsset(server.assetId)
         if (idx < 0) {
@@ -265,25 +252,37 @@ class ProgressRepository(
             return local
         }
         val serverGlobalMs = timeline.toGlobal(idx, server.positionMs)
-        if (ProgressMerge.isConflict(local, server, serverGlobalMs)) {
-            val conflict = buildConflict(bookId, local, server, timeline, serverGlobalMs)
-            _conflicts.value = _conflicts.value + (bookId to conflict)
-            DiagLog.i(
-                "Progress",
-                "resolveStart book=$bookId CONFLICT local=${local.globalMs}ms(dirty=${local.dirty},rev=${local.serverRevision},at=${local.capturedAt}) " +
-                    "vs server=${serverGlobalMs}ms(rev=${server.revision},at=${server.capturedAt})",
-            )
-            return local
+        val decision = ProgressMerge.decide(local, server, serverGlobalMs)
+        val detail = "local=${local.globalMs}ms(dirty=${local.dirty},rev=${local.serverRevision}) server=${serverGlobalMs}ms(rev=${server.revision})"
+        DiagLog.i("Progress", "resolveStart book=$bookId $decision $detail")
+        return when (decision) {
+            ProgressMerge.Decision.Conflict -> {
+                _conflicts.value = _conflicts.value + (bookId to buildConflict(bookId, local, server, timeline, serverGlobalMs))
+                local
+            }
+            ProgressMerge.Decision.AdoptServer -> adopt(bookId, server, timeline, idx)
+            ProgressMerge.Decision.Match, ProgressMerge.Decision.KeepLocal -> {
+                if (local.serverRevision == server.revision) local
+                else local.copy(serverRevision = server.revision).also { rebased -> _positions.value = store.update { it + (bookId to rebased) } }
+            }
         }
-        return if (local.serverRevision != server.revision) {
-            val rebased = local.copy(serverRevision = server.revision)
-            _positions.value = store.update { it + (bookId to rebased) }
-            DiagLog.i("Progress", "resolveStart book=$bookId match -> rebased rev=${server.revision} local=${local.globalMs}ms")
-            rebased
-        } else {
-            DiagLog.i("Progress", "resolveStart book=$bookId match -> keep local=${local.globalMs}ms rev=${local.serverRevision}")
-            local
-        }
+    }
+
+    /** Takes the server's position as this device's, clean. */
+    private suspend fun adopt(bookId: Int, server: PlaybackState, timeline: BookTimeline, idx: Int): LocalPosition {
+        val adopted = LocalPosition(
+            bookId = bookId,
+            assetId = server.assetId,
+            positionMs = server.positionMs,
+            globalMs = timeline.toGlobal(idx, server.positionMs),
+            totalMs = timeline.totalMs,
+            capturedAt = ProgressMerge.parseInstant(server.capturedAt),
+            manifestRevision = server.manifestRevision,
+            serverRevision = server.revision,
+            dirty = false,
+        )
+        _positions.value = store.update { it + (bookId to adopted) }
+        return adopted
     }
 
     private fun buildConflict(
@@ -311,7 +310,8 @@ class ProgressRepository(
     /** Applies the user's choice for a pending [ProgressConflict]. Returns the resulting position. */
     suspend fun resolveConflict(bookId: Int, choice: ConflictChoice): LocalPosition? {
         val conflict = _conflicts.value[bookId] ?: return local(bookId)
-        _conflicts.value = _conflicts.value - bookId
+        // The conflict is cleared only once the chosen position is stored, so nothing sees it settled
+        // with the old position still in place.
         return when (choice) {
             ConflictChoice.Server -> {
                 val adopted = LocalPosition(
@@ -326,6 +326,7 @@ class ProgressRepository(
                     dirty = false,
                 )
                 _positions.value = store.update { it + (bookId to adopted) }
+                _conflicts.value = _conflicts.value - bookId
                 DiagLog.i("Progress", "resolveConflict book=$bookId choice=Server globalMs=${adopted.globalMs} rev=${adopted.serverRevision}")
                 adopted
             }
@@ -344,6 +345,7 @@ class ProgressRepository(
                     rebased = next
                     all + (bookId to next)
                 }
+                _conflicts.value = _conflicts.value - bookId
                 DiagLog.i("Progress", "resolveConflict book=$bookId choice=Local globalMs=${rebased?.globalMs} baseRev=${conflict.server.revision}")
                 pushOrSchedule(bookId)
                 rebased

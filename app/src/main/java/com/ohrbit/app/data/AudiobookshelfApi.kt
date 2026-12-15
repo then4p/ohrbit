@@ -517,6 +517,10 @@ class AudiobookshelfApi(
         val fraction = (globalMs.toDouble() / total).coerceIn(0.0, 1.0)
         val finished = total - globalMs < FINISHED_WITHIN_MS
         val at = ProgressMerge.parseInstant(state.capturedAt).takeIf { it > 0 } ?: now()
+        // Audiobookshelf saves whatever it is sent, so a device that missed newer progress would
+        // drag it back: refuse like BookOrbit does when the server moved past the revision this save is based on.
+        val current = playbackState(bookId)?.revision ?: 0
+        if (current != state.baseRevision) throw ApiException(409, "Progress changed on the server")
         val itemKey = key(bookId)
         val cached = progress?.byItem?.get(itemKey)
         // Send isFinished:true at the end, and isFinished:false only when restarting a book that
@@ -527,7 +531,9 @@ class AudiobookshelfApi(
         val body = """{"currentTime":${globalMs / 1000.0},"duration":${total / 1000.0},"progress":$fraction$finishedJson}"""
         send("PATCH", "/api/me/progress/$itemKey", body)
         progress = null
-        return PlaybackState(state.assetId, state.positionMs, fraction * 100, finished, AbsMapping.iso(at), (at / 1000).toInt(), manifest.revision)
+        // The revision is the server's own time of this save, which the next sync will compare against.
+        val savedAt = try { serverProgress(bookId)?.lastUpdate } catch (e: java.io.IOException) { null } ?: at
+        return PlaybackState(state.assetId, state.positionMs, fraction * 100, finished, AbsMapping.iso(savedAt), (savedAt / 1000).toInt(), manifest.revision)
     }
 
     override suspend fun setReadStatus(bookId: Int, status: String) {

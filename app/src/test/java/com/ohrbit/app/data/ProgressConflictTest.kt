@@ -381,4 +381,98 @@ class ProgressConflictTest {
         assertEquals(10_000L, localAfter.positionMs)
         assertNull(progress.conflicts.value[42])
     }
+
+    // --- ProgressMerge.decide: revisions, never clocks, say who moved -------------------------------
+
+    private fun pos(globalMs: Long, rev: Int, dirty: Boolean, capturedAt: Long = 0L) = LocalPosition(
+        bookId = 42, assetId = "a1", positionMs = globalMs, globalMs = globalMs, totalMs = 1_800_000L,
+        capturedAt = capturedAt, manifestRevision = "rev-1", serverRevision = rev, dirty = dirty,
+    )
+
+    private fun server(globalMs: Long, rev: Int, capturedAt: Long = 0L) =
+        PlaybackState(assetId = "a1", positionMs = globalMs, capturedAt = Instant.ofEpochMilli(capturedAt).toString(), revision = rev, manifestRevision = "rev-1")
+
+    private fun decide(local: LocalPosition, s: PlaybackState) = ProgressMerge.decide(local, s, s.positionMs)
+
+    @Test
+    fun `decide - within tolerance is a match whoever moved`() {
+        assertEquals(ProgressMerge.Decision.Match, decide(pos(100_000, 1, dirty = true), server(108_000, 2)))
+    }
+
+    @Test
+    fun `decide - server unchanged keeps local, dirty or not`() {
+        assertEquals(ProgressMerge.Decision.KeepLocal, decide(pos(900_000, 4, dirty = true), server(30_000, 4)))
+        assertEquals(ProgressMerge.Decision.KeepLocal, decide(pos(900_000, 4, dirty = false), server(30_000, 4)))
+    }
+
+    @Test
+    fun `decide - handoff to a device that listened further is silent`() {
+        assertEquals(ProgressMerge.Decision.AdoptServer, decide(pos(30_000, 4, dirty = false), server(900_000, 5)))
+    }
+
+    @Test
+    fun `decide - server going back is never silent`() {
+        assertEquals(ProgressMerge.Decision.Conflict, decide(pos(900_000, 4, dirty = false), server(30_000, 5)))
+    }
+
+    @Test
+    fun `decide - both moved asks, whichever is ahead`() {
+        assertEquals(ProgressMerge.Decision.Conflict, decide(pos(900_000, 4, dirty = true), server(30_000, 5)))
+        assertEquals(ProgressMerge.Decision.Conflict, decide(pos(30_000, 4, dirty = true), server(900_000, 5)))
+    }
+
+    @Test
+    fun `decide - ignores timestamps, so a skewed server clock changes nothing`() {
+        val now = 1_800_000_000_000L
+        // Server clock an hour ahead and an older position: still only the revision counts.
+        assertEquals(ProgressMerge.Decision.KeepLocal, decide(pos(900_000, 4, dirty = true, capturedAt = now), server(30_000, 4, capturedAt = now + 3_600_000)))
+        // Phone clock an hour ahead: the other device's further progress is still followed.
+        assertEquals(ProgressMerge.Decision.AdoptServer, decide(pos(30_000, 4, dirty = false, capturedAt = now + 3_600_000), server(900_000, 5, capturedAt = now)))
+    }
+
+    @Test
+    fun `resolveStart follows another device that listened further without asking`() = runTest {
+        val api = FakeApi()
+        val manifest = testManifest()
+        api.manifestResponse = manifest
+        val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
+        library.manifest(42)
+        val progress = ProgressRepository(android.content.ContextWrapper(null), tmp.newFolder("progress"), api, library, backgroundScope) { "test-account" }
+
+        progress.restoreLocal(42, pos(30_000, 4, dirty = false))
+        api.serverState = server(900_000, 5)
+
+        val start = progress.resolveStart(42, BookTimeline(manifest), timeoutMs = 1_000)
+        assertEquals(900_000L, start?.globalMs)
+        assertNull(progress.conflicts.value[42])
+        val local = progress.local(42)!!
+        assertFalse(local.dirty)
+        assertEquals(5, local.serverRevision)
+    }
+
+    @Test
+    fun `pending conflict holds back pushes until the listener chooses, then pushes their choice`() = runTest {
+        val api = FakeApi()
+        val manifest = testManifest()
+        api.manifestResponse = manifest
+        val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
+        library.manifest(42)
+        val progress = ProgressRepository(android.content.ContextWrapper(null), tmp.newFolder("progress"), api, library, backgroundScope) { "test-account" }
+
+        progress.restoreLocal(42, pos(900_000, 4, dirty = true))
+        api.serverState = server(30_000, 5)
+        progress.resolveStart(42, BookTimeline(manifest), timeoutMs = 1_000)
+        assertNotNull(progress.conflicts.value[42])
+
+        val puts = mutableListOf<PutPlaybackState>()
+        api.putHandler = { _, s -> puts += s; PlaybackState(s.assetId, s.positionMs, capturedAt = s.capturedAt, revision = 6, manifestRevision = "rev-1") }
+        progress.push(42)
+        assertTrue("nothing sent while undecided", puts.isEmpty())
+
+        progress.resolveConflict(42, ConflictChoice.Local)
+        assertEquals(1, puts.size)
+        assertEquals(900_000L, puts[0].positionMs)
+        assertEquals("based on the server revision the listener saw", 5, puts[0].baseRevision)
+        assertFalse(progress.local(42)!!.dirty)
+    }
 }

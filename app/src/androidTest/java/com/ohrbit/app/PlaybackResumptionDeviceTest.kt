@@ -62,7 +62,7 @@ class PlaybackResumptionDeviceTest {
     }
 
     @Test
-    fun resumptionItems_adoptsNewerServerPosition() = runBlocking {
+    fun resumptionItems_keepsUnsyncedLocalAndAsksWhenServerAlsoMoved() = runBlocking {
         val serverPosMs = 50_000L
         val localPosMs = 10_000L
         val serverCapturedAt = Instant.now().plusSeconds(60).toString()
@@ -80,13 +80,15 @@ class PlaybackResumptionDeviceTest {
                 space.progress.record(TEST_BOOK_ID, BookTimeline(manifest), assetIndex = 0, positionMs = localPosMs)
                 space.playbackPrefs.edit().putInt("last_book", TEST_BOOK_ID).commit()
 
+                // Unsynced progress here (10s) and another device's save on the server (50s): both
+                // moved, so neither is dropped silently. Playback resumes here and the listener is asked.
                 val resumed = container.playback.resumptionItems()
                 assertNotNull(resumed)
-                assertEquals(
-                    "resumptionItems() should adopt newer server position (50s) instead of stale local (10s)",
-                    serverPosMs,
-                    resumed!!.startPositionMs,
-                )
+                assertEquals("keeps this device's unsynced position", localPosMs, resumed!!.startPositionMs)
+                val conflict = space.progress.conflicts.value[TEST_BOOK_ID]
+                assertNotNull("asks which to keep", conflict)
+                assertEquals(serverPosMs, conflict!!.serverGlobalMs)
+                space.progress.dismissConflict(TEST_BOOK_ID)
             }
         }
     }

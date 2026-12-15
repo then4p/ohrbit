@@ -86,6 +86,7 @@ class ProviderSpace internal constructor(
     settings: SettingsStore,
     connectivity: Connectivity,
     scope: CoroutineScope,
+    conflictNotifications: ConflictNotifications,
 ) {
     /** Files root. The original provider keeps its top-level dirs, so updating loses nothing. */
     val filesRoot: File = if (provider.legacyStorage) app.filesDir else File(app.filesDir, "providers/${provider.id}")
@@ -99,6 +100,7 @@ class ProviderSpace internal constructor(
     val readAlong = ReadAlongRepository(File(filesRoot, "readalong"), api, library, scope)
 
     init {
+        scope.launch { progress.conflicts.collect { conflictNotifications.update(provider, it) } }
         // A book kept in two formats: the server can't move its read-along EPUB from the audio
         // position (it counts the audio twice), so the sentence being narrated is sent directly.
         progress.onVersionsPushed = { bookId, p, manifest ->
@@ -135,10 +137,11 @@ class AppContainer(private val app: Application) {
     val connectivity = Connectivity(app)
     private val database = StandaloneDatabaseProvider(app)
 
+    private val conflictNotifications = ConflictNotifications(app)
     private val spaces = ConcurrentHashMap<Provider, ProviderSpace>()
 
     fun spaceFor(p: Provider): ProviderSpace = spaces[p] ?: synchronized(spaces) {
-        spaces.getOrPut(p) { ProviderSpace(p, app, http, sessions, database, settings, connectivity, scope) }
+        spaces.getOrPut(p) { ProviderSpace(p, app, http, sessions, database, settings, connectivity, scope, conflictNotifications) }
     }
 
     fun apiFor(p: Provider): BackendApi = spaceFor(p).api

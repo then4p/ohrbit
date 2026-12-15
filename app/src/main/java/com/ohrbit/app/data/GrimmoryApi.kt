@@ -443,8 +443,14 @@ class GrimmoryApi(private val clients: HttpClients, private val sessions: Sessio
         val finished = total - globalMs < FINISHED_WITHIN_MS
         val pct = if (finished) 100.0 else (globalMs * 100.0 / total).coerceIn(0.0, 100.0)
         val fileId = (infos[bookId] ?: info(bookId)).bookFileId
+        // Grimmory saves whatever it is sent, so a device that missed newer progress would drag it
+        // back: refuse like BookOrbit does when the server moved past the revision this save is based on.
+        val current = playbackState(bookId)?.revision ?: 0
+        if (current != state.baseRevision) throw ApiException(409, "Progress changed on the server")
         send("POST", "/books/progress", GrimmoryMapping.progressBody(bookId.toLong(), fileId, manifest, idx, state.positionMs, pct))
         catalogue = null
+        // The revision is the server's own time of this save, which the next sync will compare against.
+        (try { playbackState(bookId) } catch (e: java.io.IOException) { null })?.let { return it.copy(assetId = state.assetId, positionMs = state.positionMs) }
         val at = ProgressMerge.parseInstant(state.capturedAt).takeIf { it > 0 } ?: now()
         return PlaybackState(state.assetId, state.positionMs, pct, finished, AbsMapping.iso(at), (at / 1000).toInt(), manifest.revision)
     }
