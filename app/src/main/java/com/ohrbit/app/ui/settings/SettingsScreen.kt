@@ -198,7 +198,20 @@ fun SettingsScreen(navigator: Navigator) {
             Item(Icons.Rounded.DeleteSweep, "Clear read-ahead cache", null) { dialog = Dialog.ClearCache }
 
             Header("About")
-            ListItem(supportingContent = { Text("Version ${BuildConfigInfo.versionName(c)}") }) { Text("Ohrbit") }
+            val context = androidx.compose.ui.platform.LocalContext.current
+            ListItem(
+                supportingContent = { Text("Version ${BuildConfigInfo.versionName(c)}") },
+                // Release and dev builds: tap to look for an update now.
+                modifier = if (!c.updates.enabled) Modifier else Modifier.clickable {
+                    scope.launch {
+                        var failed = false
+                        val found = c.updates.check(onError = { failed = true })
+                        if (found == null) android.widget.Toast.makeText(
+                            context, if (failed) "Couldn't check for updates" else "Ohrbit is up to date", android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+            ) { Text("Ohrbit") }
         }
     }
 

@@ -60,6 +60,7 @@ fun AppRoot(openPlayerRequest: Int, signInRequest: SignInRequest? = null) {
             }
         }
     }
+    com.ohrbit.app.ui.common.UpdateDialog()
 }
 
 /**

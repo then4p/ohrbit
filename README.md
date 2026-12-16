@@ -30,7 +30,7 @@ An Android audiobook player for your own [**BookOrbit**](https://github.com/book
 
 ## Installation
 
-Download the latest APK from [GitHub Releases](https://github.com/then4p/ohrbit/releases/latest).
+Download the latest APK from [GitHub Releases](https://github.com/then4p/ohrbit/releases/latest). After that, Ohrbit checks for new versions when it starts and offers to install them.
 
 ## Development
 

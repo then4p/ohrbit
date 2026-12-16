@@ -182,6 +182,9 @@ class AppContainer(private val app: Application) {
 
     val signInNotifications = SignInNotifications(app)
 
+    /** Updates from GitHub releases, for release and dev builds. */
+    val updates = com.ohrbit.app.update.AppUpdater(app, http.plain, scope)
+
     init {
         // A server that stops accepting the sign-in says so in a notification that leads to signing in again.
         sessions.onSignedOut = signInNotifications::show

@@ -28,7 +28,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) handle(intent)
+        if (savedInstanceState == null) {
+            handle(intent)
+            (application as OhrbitApp).container.updates.checkOnStart()
+        }
         setContent {
             AppTheme {
                 AppRoot(openPlayerRequest = openPlayerRequest, signInRequest = signInRequest)
