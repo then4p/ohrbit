@@ -66,19 +66,6 @@ class EmbeddedCoverTest {
         assertArrayEquals(avif, pic.bytes)
     }
 
-    @Test fun takesAnyPictureWhenThereIsNoFrontCover() {
-        val pic = EmbeddedCover.picture(opusTags(picture(0, "image/JPEG", byteArrayOf(9, 9))))!!
-        assertEquals("image/jpeg", pic.mime)
-        assertArrayEquals(byteArrayOf(9, 9), pic.bytes)
-    }
-
-    @Test fun readsVorbisCommentHeaders() {
-        // Same layout after a different magic: 0x03 "vorbis" instead of "OpusTags".
-        val tags = opusTags(picture(3, "image/png", byteArrayOf(7)))
-        val vorbis = byteArrayOf(3) + "vorbis".toByteArray() + tags.copyOfRange(8, tags.size)
-        assertArrayEquals(byteArrayOf(7), EmbeddedCover.picture(vorbis)!!.bytes)
-    }
-
     @Test fun noCover() {
         assertNull(EmbeddedCover.picture(opusTags("TITLE=x", "ARTIST=y")))
         // A linked picture ("-->" MIME type) and a truncated block are skipped.

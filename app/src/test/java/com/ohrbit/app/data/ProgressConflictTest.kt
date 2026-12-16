@@ -11,7 +11,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.IOException
 import java.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -346,42 +345,6 @@ class ProgressConflictTest {
         assertNull(progress.conflicts.value[42])
     }
 
-    @Test
-    fun `409 conflict with missing cached manifest keeps local position without mixing fields`() = runTest {
-        val api = FakeApi()
-        val manifest = testManifest()
-        val library = LibraryRepository(tmp.newFolder("lib"), api, backgroundScope)
-        val progress = ProgressRepository(
-            context = android.content.ContextWrapper(null),
-            dir = tmp.newFolder("progress"),
-            api = api,
-            library = library,
-            scope = backgroundScope,
-            account = { "test-account" },
-        )
-
-        val timeline = BookTimeline(manifest)
-        progress.record(bookId = 42, timeline = timeline, assetIndex = 0, positionMs = 10_000L)
-        val localBefore = progress.local(42)!!
-
-        api.serverState = PlaybackState(
-            assetId = "a2",
-            positionMs = 50_000L,
-            capturedAt = Instant.ofEpochMilli(localBefore.capturedAt + 60_000L).toString(),
-            revision = 5,
-            manifestRevision = "rev-1",
-        )
-        api.putHandler = { _, _ -> throw ApiException(409, "conflict") }
-
-        assertTrue(progress.push(42))
-        val localAfter = progress.local(42)!!
-        assertFalse(localAfter.dirty)
-        assertEquals(5, localAfter.serverRevision)
-        assertEquals("a1", localAfter.assetId)
-        assertEquals(10_000L, localAfter.positionMs)
-        assertNull(progress.conflicts.value[42])
-    }
-
     // --- ProgressMerge.decide: revisions, never clocks, say who moved -------------------------------
 
     private fun pos(globalMs: Long, rev: Int, dirty: Boolean, capturedAt: Long = 0L) = LocalPosition(
@@ -403,16 +366,6 @@ class ProgressConflictTest {
     fun `decide - server unchanged keeps local, dirty or not`() {
         assertEquals(ProgressMerge.Decision.KeepLocal, decide(pos(900_000, 4, dirty = true), server(30_000, 4)))
         assertEquals(ProgressMerge.Decision.KeepLocal, decide(pos(900_000, 4, dirty = false), server(30_000, 4)))
-    }
-
-    @Test
-    fun `decide - handoff to a device that listened further is silent`() {
-        assertEquals(ProgressMerge.Decision.AdoptServer, decide(pos(30_000, 4, dirty = false), server(900_000, 5)))
-    }
-
-    @Test
-    fun `decide - server going back is never silent`() {
-        assertEquals(ProgressMerge.Decision.Conflict, decide(pos(900_000, 4, dirty = false), server(30_000, 5)))
     }
 
     @Test

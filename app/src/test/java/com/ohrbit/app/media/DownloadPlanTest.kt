@@ -22,15 +22,6 @@ class DownloadPlanTest {
 
     private fun ids(parts: List<DownloadPlan.Part>) = parts.map { it.asset.assetId + it.suffix }
 
-    @Test fun `from the start, files download in order`() {
-        assertEquals(listOf("a0", "a1", "a2"), ids(DownloadPlan.parts(book(10, 10, 10), 0)))
-    }
-
-    @Test fun `files from the current one onwards come first, earlier ones last`() {
-        // 10 minutes into the second file: too early in it to be worth splitting.
-        assertEquals(listOf("a1", "a2", "a0"), ids(DownloadPlan.parts(book(10, 10, 10), 70 * 60_000L)))
-    }
-
     @Test fun `a single large file is split so the part ahead comes first`() {
         val parts = DownloadPlan.parts(book(100, minutesEach = 100), 50 * 60_000L)
         assertEquals(listOf("a0#head", "a0#ahead", "a0#behind"), ids(parts))

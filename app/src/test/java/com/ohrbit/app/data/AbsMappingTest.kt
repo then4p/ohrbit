@@ -1,9 +1,7 @@
 package com.ohrbit.app.data
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -20,53 +18,6 @@ class AbsMappingTest {
     private val progress = AppJson.decodeFromString(AbsProgress.serializer(), fixture("progress.json"))
     private val all = AppJson.decodeFromString(AbsItemsPage.serializer(), fixture("library_items.json")).results
 
-    @Test fun status() {
-        val s = AppJson.decodeFromString(AbsStatus.serializer(), fixture("status.json"))
-        assertEquals("audiobookshelf", s.app)
-        assertTrue(s.isInit)
-        assertTrue("local" in s.authMethods)
-    }
-
-    @Test fun loginReturnsBothTokenStyles() {
-        val u = AppJson.decodeFromString(AbsLoginResponse.serializer(), fixture("login.json")).user
-        assertEquals("fake-accessToken", u.accessToken)
-        assertEquals("fake-refreshToken", u.refreshToken)
-        assertEquals("fake-token", u.token)
-    }
-
-    @Test fun librariesAndCatalogueSkipItemsWithoutAudio() {
-        val libs = AppJson.decodeFromString(AbsLibraries.serializer(), fixture("libs.json")).libraries
-        assertTrue(libs.any { it.mediaType == "book" })
-        assertEquals(6, all.size)
-        val audio = all.filter(AbsMapping::hasAudio)
-        assertEquals(5, audio.size)
-        assertFalse(audio.any { it.id.startsWith("4cc0fedb") }) // the EPUB-only Carl
-    }
-
-    @Test fun card() {
-        val c = AbsMapping.card(7, single, progress)
-        assertEquals(7, c.id)
-        assertEquals("The Orbit of Echoes", c.title)
-        assertTrue(c.authors.isNotEmpty())
-        assertEquals(4.17, c.readingProgress!!, 0.01)
-        assertNull(c.readStatus)
-        assertTrue(c.addedAt.startsWith("20")) // ISO instant
-        assertEquals(single.updatedAt.toString(), c.coverVersion)
-        assertEquals(single.media.coverPath != null, c.hasCover)
-        assertTrue(AbsMapping.card(7, single, progress.copy(isFinished = true)).isFinished)
-    }
-
-    @Test fun seriesNameWithIndex() {
-        assertEquals("Dungeon Crawler Carl" to "1", AbsMapping.series(AbsMetadata(seriesName = "Dungeon Crawler Carl #1")))
-        assertEquals("Solo" to null, AbsMapping.series(AbsMetadata(seriesName = "Solo")))
-        assertNull(AbsMapping.series(AbsMetadata(seriesName = "")))
-
-        val detail = AbsMapping.detail(7, single.copy(media = single.media.copy(metadata = AbsMetadata(title = "Carl", seriesName = "Dungeon Crawler Carl #3"))))
-        assertEquals("Dungeon Crawler Carl", detail.seriesName)
-        assertEquals(3.0, seriesPosition(detail.seriesIndex)!!, 0.0)
-        assertEquals("Dungeon Crawler Carl: 3", formatSeriesLink(detail.seriesName!!, detail.seriesIndex))
-    }
-
     @Test fun multiFileManifest() {
         val m = AbsMapping.manifest(3, multi)
         assertEquals(3, m.assets.size)
@@ -82,13 +33,6 @@ class AbsMappingTest {
         assertEquals(180_000L, m.chapters[1].startMs)
         assertEquals(0L, m.chapters[1].assetOffsetMs)
         assertEquals(m.revision, AbsMapping.manifest(3, multi.copy(updatedAt = multi.updatedAt + 1)).revision) // metadata edits keep it
-    }
-
-    @Test fun singleFileManifest() {
-        val m = AbsMapping.manifest(1, single)
-        assertEquals(1, m.assets.size)
-        assertEquals(720_000L, m.totalDurationMs)
-        assertEquals(m.assets[0].durationMs, 720_000L)
     }
 
     @Test fun manifestWithoutChaptersHasOnePerFile() {

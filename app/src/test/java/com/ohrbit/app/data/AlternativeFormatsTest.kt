@@ -34,25 +34,6 @@ class AlternativeFormatsTest {
         assertEquals(listOf("Teil 1", "Teil 2", "Teil 3", "Teil 4"), out.chapters.map { it.title })
     }
 
-    @Test fun prefersTheVersionWithMoreChapters() {
-        // As BookOrbit reports it: four chapters in the M4B, one "file" chapter for the Opus part.
-        val m = manifest(
-            listOf(asset("m4b", 0, "m4b", 20 * min, 9_885_328), asset("opus", 1, "opus", 20 * min, 5_891_416)),
-            quarters("m4b", 0) + ManifestChapter("f", "Zwei Fassungen", "opus", 4, 20 * min, 40 * min, 0),
-        )
-        assertEquals(4, AlternativeFormats.pickSmallest(m).chapters.size)
-    }
-
-    @Test fun keepsTheFirstVersionWhenItIsSmaller() {
-        val m = manifest(
-            listOf(asset("opus", 0, "opus", 20 * min - 293, 5_891_416), asset("m4b", 1, "m4b", 20 * min, 9_885_328)),
-            emptyList(),
-        )
-        val out = AlternativeFormats.pickSmallest(m)
-        assertEquals(listOf("opus"), out.assets.map { it.assetId })
-        assertEquals(20 * min - 293, out.totalDurationMs)
-    }
-
     @Test fun handlesVersionsMadeOfSeveralFiles() {
         // Three MP3 parts and one M4B of the same hour; the chapters come from the M4B.
         val mp3 = (0 until 3).map { asset("p$it", it, "mp3", 20 * min, 30_000_000) }

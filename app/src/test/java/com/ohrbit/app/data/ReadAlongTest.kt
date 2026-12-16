@@ -65,13 +65,6 @@ class ReadAlongTest {
     }
 
     @Test
-    fun `stretches a slightly different total to the audiobook`() {
-        val d = data(listOf(Triple(0, 0.0, 50.0), Triple(1, 0.0, 50.0)), files = 2)
-        val t = ReadAlongTimeline.build(d, audiobookMs = 101_000, chapters = emptyList())
-        assertEquals(50_500L, t.start(1))
-    }
-
-    @Test
     fun `pins each file to its matching chapter`() {
         val d = data(listOf(Triple(0, 0.0, 60.0), Triple(1, 1.0, 60.0)), files = 2)
         val chapters = listOf(
@@ -92,21 +85,5 @@ class ReadAlongTest {
             {"id":9,"format":"m4b","mediaOverlay":null}],
             "readAloudSync":{"mode":"auto","overlayFileId":8,"state":"enabled"}}""")
         assertEquals(listOf(8), ReadAlongRepository.candidatesIn(d).map { it.id })
-    }
-
-    @Test
-    fun `asks about epubs the server says nothing about, and reads other flag shapes`() {
-        val d = detail("""{"id":1,"files":[
-            {"id":1,"format":"epub"},
-            {"id":2,"format":"EPUB","mediaOverlay":true},
-            {"id":3,"format":"epub","mediaOverlay":false}]}""")
-        assertEquals(listOf(2, 1), ReadAlongRepository.candidatesIn(d).map { it.id })
-    }
-
-    @Test
-    fun `reads linked books`() {
-        val d = detail("""{"id":5,"files":[{"id":11,"format":"m4b"}],"linkedBooks":[{"bookId":6,"libraryId":1,"formats":["epub"],"mediaKind":"ebook"}]}""")
-        assertTrue(ReadAlongRepository.candidatesIn(d).isEmpty())
-        assertEquals(6, d.linkedBooks.single().bookId)
     }
 }

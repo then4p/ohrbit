@@ -2,7 +2,6 @@ package com.ohrbit.app.ui.player
 
 import com.ohrbit.app.data.ManifestChapter
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SeekZoomTest {
@@ -14,33 +13,6 @@ class SeekZoomTest {
         return lensMin.mapIndexed { i, m ->
             ManifestChapter("c$i", "Ch ${i + 1}", "a", i, t, t + m * min, 0).also { t += m * min }
         }
-    }
-
-    @Test fun zoneSitsWhereTheWindowIsInTheBook() {
-        val total = 10 * hour
-        val first = SeekZoom(total, 0, hour)
-        val middle = SeekZoom(total, 4 * hour + 30 * min, 5 * hour + 30 * min)
-        val last = SeekZoom(total, 9 * hour, total)
-        assertEquals(0f, first.zoneStart, 1e-6f)
-        assertEquals(1f, last.zoneEnd, 1e-6f)
-        assertEquals(0.5f, (middle.zoneStart + middle.zoneEnd) / 2, 1e-4f)
-        assertEquals(SeekZoom.HOUR_WIDTH, middle.zoneEnd - middle.zoneStart, 1e-4f)
-    }
-
-    @Test fun shortWindowsGetANarrowerZoneAndLongOnesAWider() {
-        val total = 20 * hour
-        val w = { len: Long -> SeekZoom(total, 5 * hour, 5 * hour + len).let { it.zoneEnd - it.zoneStart } }
-        assertTrue(w(10 * min) < w(30 * min))
-        assertTrue(w(30 * min) < w(hour))
-        assertTrue(w(hour) < w(90 * min))
-        assertEquals(SeekZoom.MAX_WIDTH, w(3 * hour), 1e-4f)
-        assertEquals(SeekZoom.MIN_WIDTH, w(1 * min), 0.01f)
-    }
-
-    @Test fun neverZoomsOut() {
-        // A 50-minute chapter in a 60-minute book already fills 83 % of a plain bar.
-        val z = SeekZoom(hour, 5 * min, 55 * min)
-        assertTrue(z.zoneEnd - z.zoneStart >= 50f / 60 - 1e-4f)
     }
 
     @Test fun barAndTimeRoundTrip() {

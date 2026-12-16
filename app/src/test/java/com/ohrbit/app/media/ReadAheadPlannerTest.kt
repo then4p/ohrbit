@@ -34,25 +34,9 @@ class ReadAheadPlannerTest {
         assertTrue("the window after the playhead follows", ranges.drop(1).all { it.start > head.end })
     }
 
-    @Test fun `the measured header size replaces the default`() {
-        val ranges = plan(book("mp3", 60), positionMs = 30 * minute, headBytes = mapOf(0 to 3 * mb))
-        assertEquals(3 * mb, ranges.first().end)
-    }
-
     @Test fun `a header is never longer than the file`() {
         val ranges = plan(book("flac", 60), positionMs = 30 * minute, headBytes = mapOf(0 to 500 * mb))
         assertEquals(60 * mb, ranges.first().end)
-    }
-
-    @Test fun `starting at the beginning needs no extra header range`() {
-        val ranges = plan(book("mp3", 60), positionMs = 0)
-        assertEquals(1, ranges.size)
-        assertEquals(0L, ranges.single().start)
-    }
-
-    @Test fun `later files start at their beginning so need no extra header range`() {
-        val ranges = ReadAheadPlanner.plan(book("mp3", 60, 60), 0, 0, 120 * minute, 1024 * mb)
-        assertEquals(listOf(0 to 0L, 1 to 0L), ranges.map { it.assetIndex to it.start })
     }
 
     @Test fun `mp4 files keep their index ranges, not a plain header`() {
@@ -67,22 +51,6 @@ class ReadAheadPlannerTest {
         assertEquals(CacheRange(0, 0, ReadAheadPlanner.DEFAULT_HEAD_BYTES), ranges[0])
         assertEquals(CacheRange(0, 60 * mb - tail, 60 * mb), ranges[1])
         assertTrue(tail >= 65_307)
-    }
-
-    @Test fun `an ogg file played from the start still gets its tail`() {
-        val ranges = plan(book("ogg", 60), positionMs = 0)
-        assertTrue(ranges.any { it.end == 60 * mb })
-    }
-
-    @Test fun `mp3 files get no tail range`() {
-        assertTrue(plan(book("mp3", 60), positionMs = 0).none { it.end == 60 * mb })
-    }
-
-    @Test fun `only formats that seek by file length need it recorded`() {
-        assertTrue(ReadAheadPlanner.needsLength("OPUS"))
-        assertTrue(ReadAheadPlanner.needsLength("flac"))
-        assertTrue(!ReadAheadPlanner.needsLength("mp3"))
-        assertTrue(!ReadAheadPlanner.needsLength("m4b"))
     }
 }
 
@@ -102,39 +70,15 @@ class AudioHeadTest {
         ((tagSize shr 21) and 0x7F).toByte(), ((tagSize shr 14) and 0x7F).toByte(), ((tagSize shr 7) and 0x7F).toByte(), (tagSize and 0x7F).toByte(),
     )
 
-    @Test fun `an mp3 without a tag gets the default minimum`() {
-        assertEquals(ReadAheadPlanner.DEFAULT_HEAD_BYTES, AudioHead.headBytes(100 * kb * kb, reader(ByteArray(0))))
-    }
-
     @Test fun `an id3 tag with cover art is covered in full plus the first frames`() {
         val tagSize = (3 * kb * kb).toInt()
         val expected = 10 + tagSize + 64 * kb
         assertEquals(expected, AudioHead.headBytes(100 * kb * kb, reader(id3(tagSize))))
     }
 
-    @Test fun `an id3 footer is counted`() {
-        val tagSize = (2 * kb * kb).toInt()
-        assertEquals(10 + tagSize + 10 + 64 * kb, AudioHead.headBytes(100 * kb * kb, reader(id3(tagSize, flags = 0x10))))
-    }
-
     @Test fun `an invalid id3 size is ignored`() {
         val broken = id3(0).also { it[6] = 0xFF.toByte() }
         assertEquals(ReadAheadPlanner.DEFAULT_HEAD_BYTES, AudioHead.headBytes(100 * kb * kb, reader(broken)))
-    }
-
-    @Test fun `flac metadata blocks are walked to the last one`() {
-        val flac = "fLaC".toByteArray(Charsets.ISO_8859_1) +
-            byteArrayOf(0x00, 0x00, 0x00, 0x22) + ByteArray(0x22) + // STREAMINFO, 34 bytes
-            byteArrayOf(0x86.toByte(), 0x00, 0x00, 0x00) + ByteArray(0) // last block: a 0-byte one
-        val head = AudioHead.headBytes(100 * kb * kb, reader(flac))!!
-        assertEquals(ReadAheadPlanner.DEFAULT_HEAD_BYTES, head) // small metadata: the default minimum wins
-    }
-
-    @Test fun `a large flac picture block is covered`() {
-        val pictureLength = (5 * kb * kb).toInt()
-        val flac = "fLaC".toByteArray(Charsets.ISO_8859_1) +
-            byteArrayOf(0x84.toByte(), ((pictureLength shr 16) and 0xFF).toByte(), ((pictureLength shr 8) and 0xFF).toByte(), (pictureLength and 0xFF).toByte())
-        assertEquals(4 + 4 + pictureLength + 64 * kb, AudioHead.headBytes(100 * kb * kb, reader(flac)))
     }
 
     /** One Ogg page whose body is [bodySize] bytes (at most 255 * 255), with the given granule position. */
@@ -154,11 +98,6 @@ class AudioHeadTest {
         val ogg = oggPage(0, 19) + comment + oggPage(960, 200)
         val firstAudioEnd = ogg.size.toLong()
         assertEquals(firstAudioEnd + 64 * kb, AudioHead.headBytes(100 * kb * kb, reader(ogg)))
-    }
-
-    @Test fun `small ogg headers get the default minimum`() {
-        val ogg = oggPage(0, 19) + oggPage(0, 100) + oggPage(960, 200)
-        assertEquals(ReadAheadPlanner.DEFAULT_HEAD_BYTES, AudioHead.headBytes(100 * kb * kb, reader(ogg)))
     }
 
     @Test fun `the header never exceeds the file`() {

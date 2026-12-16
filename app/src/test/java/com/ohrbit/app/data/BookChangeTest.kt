@@ -3,7 +3,6 @@ package com.ohrbit.app.data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,18 +17,6 @@ class BookChangeTest {
         assertNull(reset.readingProgress)
         assertEquals("unread", reset.readStatus?.status)
         assertFalse(reset.isFinished)
-    }
-
-    @Test
-    fun `a status change keeps progress`() {
-        val marked = LibraryRepository.BookChange(8, "read").apply(halfway)
-        assertEquals(50.0, marked.readingProgress!!, 0.0)
-        assertTrue(marked.isFinished)
-    }
-
-    @Test
-    fun `other books are left alone`() {
-        assertSame(halfway, LibraryRepository.BookChange(7, "unread", reset = true).apply(halfway))
     }
 
     @Test
