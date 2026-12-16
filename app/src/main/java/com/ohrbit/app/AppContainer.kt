@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okio.Path.Companion.toOkioPath
 
 /**
@@ -231,7 +232,8 @@ class AppContainer(private val app: Application) {
     }
 
     /** Signs out of the shown provider only, clearing its catalogue, progress and stream cache. Downloads stay. */
-    suspend fun signOut() {
+    suspend fun signOut() = withContext(Dispatchers.Main.immediate) {
+        // The player only takes calls on the main thread; signing out can start anywhere.
         val space = active
         // Close the session being listened to and send what this account has waiting; whatever
         // can't go now stays on the device for the next time this account signs in.
@@ -243,7 +245,7 @@ class AppContainer(private val app: Application) {
         space.progress.clear()
         space.library.clear()
         space.readAlong.clear()
-        space.caches.clearStreamCache()
+        withContext(Dispatchers.IO) { space.caches.clearStreamCache() } // deletes files: not on the main thread
     }
 }
 

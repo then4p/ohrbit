@@ -406,7 +406,10 @@ class ReadAlongRepository(
                 fetched
             } ?: return@withLock null
             if (data.fragment.isEmpty()) return@withLock null
-            val book = ReadAlongBook(bookId, src.id, ReadAlongTimeline.build(data, audiobookMs, chapters), dir)
+            // A sentence-by-sentence pass over the whole book (tens of thousands of them): kept off
+            // the main thread, where it would stall the player opening.
+            val timeline = withContext(Dispatchers.Default) { ReadAlongTimeline.build(data, audiobookMs, chapters) }
+            val book = ReadAlongBook(bookId, src.id, timeline, dir)
             books[key] = book
             prefetchAll(book)
             book

@@ -39,7 +39,9 @@ import java.util.concurrent.TimeUnit
  * draws in software at ~100 ms a frame, which drowns out anything the app does; on a real phone a
  * piece of `other` work over ~16 ms is a dropped frame. Use a large library (a few hundred books)
  * to see the costs that grow with it. Optional arguments: `ohrbitPerfRounds`, `ohrbitPerfServers`
- * (provider ids), `ohrbitPerfControl=true` (also measure plain playback without a pause).
+ * (provider ids), `ohrbitPerfControl=true` (also measure plain playback without a pause),
+ * `ohrbitPerfSync=false` (hold back Home's sync on pause, to see what the pause alone costs).
+ * Main-thread stack samples (one per millisecond) are summed up per phase and per app method.
  *
  * Runs without a Compose test rule on purpose: the rule drives every composition from a test clock,
  * so the app's animations and effects wouldn't run in real time. Home's automatic sync on pause
@@ -56,6 +58,8 @@ class PauseBackJankTest {
     private val only = args.getString("ohrbitPerfServers")?.split(',')?.toSet()
     /** Also record a window of plain playback with no pause, to see what the setup itself costs. */
     private val control = args.getString("ohrbitPerfControl") == "true"
+    /** Let Home's sync on pause run in every round (default), or hold it back (`false`). */
+    private val sync = args.getString("ohrbitPerfSync") != "false"
     private val servers = listOf(
         Triple(Provider.BookOrbit, args.getString("ohrbitServer") ?: "http://localhost:3000", "/api/v1/auth/login-options"),
         Triple(Provider.Audiobookshelf, args.getString("ohrbitAbsServer") ?: "http://localhost:13378", "/status"),
@@ -115,6 +119,8 @@ class PauseBackJankTest {
     }
 
     private class Round(
+        /** Main-thread stack samples (1 per ms): how often each of the app's methods was on the stack, and each phase. */
+        val methods: Map<String, Int>, val phases: Map<String, Int>,
         val frames: Int, val janky: Int, val worstFrameMs: Long, val longTasks: Int, val longestTaskMs: Long, val blockedMs: Long,
         /** Main-thread work outside drawing frames (sync, parsing, queries): in total, and the longest single piece. */
         val otherMs: Long, val otherLongestMs: Long,
@@ -128,6 +134,7 @@ class PauseBackJankTest {
             it.startActivity(Intent(it, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PLAYER, true).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
         SystemClock.sleep(2_000)
+        check(find("Minimize player") != null) { "the player didn't open" }
         if (control) {
             val idle = Recorder()
             instrumentation.runOnMainSync { idle.start() }
@@ -138,7 +145,9 @@ class PauseBackJankTest {
         }
 
         // As after a long listening session: Home's sync on pause isn't held back by its 30-minute limit.
-        HomeViewModel::class.java.getDeclaredField("lastSync").apply { isAccessible = true }.setLong(null, 0L)
+        // With ohrbitPerfSync=false it is, to see what the pause itself costs.
+        HomeViewModel::class.java.getDeclaredField("lastSync").apply { isAccessible = true }
+            .setLong(null, if (sync) 0L else SystemClock.elapsedRealtime())
 
         val recorder = Recorder()
         instrumentation.runOnMainSync {
@@ -149,6 +158,7 @@ class PauseBackJankTest {
         }
         SystemClock.sleep(2_000)
         instrumentation.runOnMainSync { recorder.stop() }
+        check(find("Minimize player") == null) { "back didn't close the player" }
         // Let the sync and reloads finish before the next round.
         SystemClock.sleep(4_000)
         return recorder.result()
@@ -159,9 +169,39 @@ class PauseBackJankTest {
         private val frameTimes = mutableListOf<Long>()
         private val tasks = mutableListOf<Long>()
         private val other = mutableListOf<Long>()
-        private var running = false
+        @Volatile private var running = false
         private var taskStart = 0L
-        private var taskIsFrame = false
+        @Volatile private var taskIsFrame = false
+        @Volatile private var inTask = false
+        private val methods = HashMap<String, Int>()
+        private val phases = HashMap<String, Int>()
+        private val sampler = Thread {
+            val main = Looper.getMainLooper().thread
+            while (running) {
+                if (inTask) sample(main.stackTrace, taskIsFrame)
+                SystemClock.sleep(1)
+            }
+        }
+
+        private fun sample(stack: Array<StackTraceElement>, frame: Boolean) {
+            fun has(s: String) = stack.any { s in it.className || s in it.methodName }
+            val phase = when {
+                !frame -> "non-frame"
+                has("Recomposer") || has("recompose") -> "frame:compose"
+                has("MeasureAndLayoutDelegate") || has("measureAndLayout") -> "frame:layout"
+                has("dispatchDraw") || has("RenderNode") || has("draw") -> "frame:draw"
+                else -> "frame:other"
+            }
+            synchronized(phases) {
+                phases.merge(phase, 1, Int::plus)
+                if (phase == "frame:draw") methods.merge("top " + stack.take(4).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }, 1, Int::plus)
+                stack.asSequence()
+                    .filter { it.className.startsWith("com.ohrbit.") && "Test" !in it.className }
+                    .map { "${it.className.substringAfterLast('.').substringBefore('$')}.${it.methodName.substringBefore('-')}" }
+                    .distinct()
+                    .forEach { methods.merge("$phase ${it}", 1, Int::plus) }
+            }
+        }
         private val vsyncMs = 1000.0 / (instrumentation.targetContext.getSystemService(android.hardware.display.DisplayManager::class.java)
             .getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f)
         private val callback = object : Choreographer.FrameCallback {
@@ -178,13 +218,16 @@ class PauseBackJankTest {
                 if (line.startsWith(">>>>>")) {
                     taskStart = SystemClock.uptimeMillis()
                     taskIsFrame = "Choreographer" in line
+                    inTask = true
                 } else if (line.startsWith("<<<<<") && taskStart > 0) {
+                    inTask = false
                     val ms = SystemClock.uptimeMillis() - taskStart
                     tasks += ms
                     if (!taskIsFrame) other += ms
                 }
             }
             Choreographer.getInstance().postFrameCallback(callback)
+            sampler.start()
         }
 
         fun stop() {
@@ -195,6 +238,7 @@ class PauseBackJankTest {
         fun result(): Round {
             val intervals = frameTimes.zipWithNext { a, b -> b - a }
             return Round(
+                methods = synchronized(phases) { HashMap(methods) }, phases = synchronized(phases) { HashMap(phases) },
                 frames = frameTimes.size,
                 janky = intervals.count { it > vsyncMs * 1.5 },
                 worstFrameMs = intervals.maxOrNull() ?: 0,
@@ -208,6 +252,11 @@ class PauseBackJankTest {
     }
 
     private fun report(p: Provider, tab: String, rs: List<Round>) {
+        val phases = rs.flatMap { it.phases.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.sum() / rs.size }
+        Log.i(TAG, "${p.label}/$tab samples/round (~ms on main): $phases")
+        rs.flatMap { it.methods.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.sum() / rs.size }
+            .entries.sortedByDescending { it.value }.take(40)
+            .forEach { Log.i(TAG, "${p.label}/$tab   ${it.value}ms  ${it.key}") }
         fun med(f: (Round) -> Number) = rs.map { f(it).toDouble() }.sorted().let { (it[(it.size - 1) / 2] + it[it.size / 2]) / 2 }
         val rows = rs.joinToString(" | ") { "f=${it.frames} j=${it.janky} worst=${it.worstFrameMs} blocked=${it.blockedMs} other=${it.otherMs} otherMax=${it.otherLongestMs}" }
         Log.i(TAG, "${p.label}/$tab rounds: $rows")
@@ -236,11 +285,13 @@ class PauseBackJankTest {
     }
 
     private fun find(description: String): android.view.accessibility.AccessibilityNodeInfo? {
+        // The accessibility cache can hold nodes that are already gone (a closed player, say).
+        instrumentation.uiAutomation.clearCache()
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
         val queue = ArrayDeque(listOf(root))
         while (queue.isNotEmpty()) {
             val n = queue.removeFirst()
-            if (n.contentDescription?.toString() == description) return n
+            if (n.contentDescription?.toString() == description || n.text?.toString() == description) return n
             for (i in 0 until n.childCount) n.getChild(i)?.let(queue::add)
         }
         return null

@@ -300,9 +300,7 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     // previewing the screen underneath, then closes if the gesture is committed.
     var backProgress by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(playerOpen, besideOpen) { backProgress = 0f }
-    // On a tablet, back first goes back through the pages (their handler is registered later, so
-    // it comes first) and then minimizes the player.
-    PredictiveBackHandler(enabled = if (wide) besideOpen && hasBook && strip.series == null else playerOpen) { events ->
+    val playerBack: suspend (kotlinx.coroutines.flow.Flow<androidx.activity.BackEventCompat>) -> Unit = { events ->
         try {
             events.collect { backProgress = it.progress }
             if (wide) minimize() else playerOpen = false
@@ -311,6 +309,10 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
             throw e
         }
     }
+    // On a tablet, back first goes back through the pages (their handler is registered later, so
+    // it comes first) and then minimizes the player. On a phone the player covers the pages, so
+    // its handler is registered after theirs (further down) and closes it first.
+    if (wide) PredictiveBackHandler(enabled = besideOpen && hasBook && strip.series == null, onBack = playerBack)
     val back by animateFloatAsState(backProgress, spring(stiffness = Spring.StiffnessHigh), label = "back")
     val motion = MaterialTheme.motionScheme
 
@@ -517,6 +519,11 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
                 sideways = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp && it.screenWidthDp >= 600 },
             )
         }
+
+        // Back with the player open closes it. The handler is added when the player opens, so it
+        // comes before the pages' own (the latest added goes first); otherwise back would pop
+        // the pages behind the player (Library to Home) while the player stays open.
+        if (playerOpen) PredictiveBackHandler(onBack = playerBack)
 
         // The system back gesture on a page beside the player does what swiping back does. It's
         // registered after the NavHost so it takes precedence over its pop.

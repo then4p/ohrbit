@@ -422,7 +422,8 @@ class PlaybackCoordinator(
      * Called before the shown provider changes: saves the position and stops, but keeps the
      * provider's last book so it can be resumed after switching back.
      */
-    suspend fun stopForSwitch() {
+    suspend fun stopForSwitch() = withContext(Dispatchers.Main.immediate) {
+        // The player only takes calls on the main thread; switching providers can start anywhere.
         closeSession()
         val l = loaded
         val p = exo

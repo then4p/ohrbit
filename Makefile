@@ -22,7 +22,7 @@
 #   make test-server SERVER_TESTS=com.ohrbit.app.PauseBackJankTest
 #                      measure main-thread work after pausing and going back (results: adb logcat -d -s OhrbitPerf)
 #   make test-server   run the server tests on an emulator (starts one if needed; needs server-up);
-#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.TwoFormatsServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest,com.ohrbit.app.ProgressSyncServerTest,com.ohrbit.app.ProgressConflictServerTest,com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest,com.ohrbit.app.ConflictNotificationsDeviceTest
+#                      all of them (needs abs-up and grimmory-up too): SERVER_TESTS=com.ohrbit.app.ResetProgressServerTest,com.ohrbit.app.SignInExpiryServerTest,com.ohrbit.app.TwoFormatsServerTest,com.ohrbit.app.OfflineResumeServerTest,com.ohrbit.app.AudiobookshelfServerTest,com.ohrbit.app.GrimmoryServerTest,com.ohrbit.app.ProgressSyncServerTest,com.ohrbit.app.ProgressConflictServerTest,com.ohrbit.app.DownloadTrackerThreadTest,com.ohrbit.app.PlaybackResumptionDeviceTest,com.ohrbit.app.ScrubBarAnimationTest,com.ohrbit.app.ConflictNotificationsDeviceTest,com.ohrbit.app.PlayerBackServerTest
 #
 # The server never restarts on its own, so it is only up between server-up and server-down.
 # Audiobookshelf and Grimmory work the same way (emulator addresses 10.0.2.2:13378 and 10.0.2.2:6060).

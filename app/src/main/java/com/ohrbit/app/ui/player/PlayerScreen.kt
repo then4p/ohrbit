@@ -575,15 +575,18 @@ fun forwardIcon(sec: Int): ImageVector = when (sec) { 5 -> Icons.Rounded.Forward
 /** The big button morphs from a circle (paused) to a rounded square (playing), Material 3 Expressive style. */
 @Composable
 private fun PlayPauseButton(playing: Boolean, busy: Boolean, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 96.dp) {
-    val corner by animateDpAsState(if (playing) size * 0.29f else size / 2, spring(dampingRatio = 0.6f, stiffness = 500f), label = "corner")
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(corner),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier.size(size).semantics { contentDescription = if (playing) "Pause" else "Play" },
+    val corner = animateDpAsState(if (playing) size * 0.29f else size / 2, spring(dampingRatio = 0.6f, stiffness = 500f), label = "corner")
+    // The corner is read in the layer, not here: as it springs after play or pause (often while
+    // the player is closing), only the button's outline is redrawn, without recomposing it.
+    Box(
+        Modifier.size(size)
+            .graphicsLayer { shape = RoundedCornerShape(corner.value); clip = true }
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .semantics { contentDescription = if (playing) "Pause" else "Play" },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onPrimary) {
             // While buffering, the icon gives way to the morphing Material loading indicator.
             AnimatedContent(busy, transitionSpec = { fadeIn() + scaleIn(initialScale = 0.6f) togetherWith fadeOut() + scaleOut(targetScale = 0.6f) }, label = "busy") { b ->
                 if (b) LoadingIndicator(Modifier.size(size * 0.58f), color = MaterialTheme.colorScheme.onPrimary)
