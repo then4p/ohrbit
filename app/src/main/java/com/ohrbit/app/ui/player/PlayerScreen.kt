@@ -3,6 +3,11 @@
 package com.ohrbit.app.ui.player
 
 import com.ohrbit.app.data.ReadAlongBook
+import com.ohrbit.app.data.PlayerNav
+import com.ohrbit.app.data.seriesPosition
+import com.ohrbit.app.data.formatSeriesNumber
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.produceState
@@ -155,35 +160,58 @@ fun PlayerScreen(np: NowPlaying, onCollapse: () -> Unit, navigator: Navigator, b
     // for the page, left for the series (when it's in one), up for the chapters.
     var chaptersRequest by remember { mutableIntStateOf(0) }
     val series = card?.seriesName?.takeIf { it.isNotBlank() }
-    if (beside != null) {
-        // On a tablet: the series comes in beside the player, and the book's page is where
-        // minimizing goes, so there's no swipe for it.
-        PaneSwipe(beside, series, onUp = if (np.chapters.size > 1) ({ chaptersRequest++ }) else null, onDown = onCollapse) {
-            MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalSheetsInPane provides true) {
-                    PlayerContent(np, card, coverMode = coverScheme != null, chaptersRequest = chaptersRequest, onCollapse = onCollapse)
-                }
-            }
+    // How the player leads on to the book's page and series: sideways swipes, links, or a scroll
+    // down past the controls. Being tried out in Settings.
+    val mode = settings.playerNav
+    val links = PlayerLinks(
+        mode = mode,
+        openBook = navigator.bookFromPlayer,
+        openSeries = navigator.seriesFromPlayer,
+        seriesName = series,
+        seriesNumber = card?.let { seriesPosition(it) }?.let(::formatSeriesNumber),
+    )
+    val content: @Composable () -> Unit = {
+        MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
+            PlayerContent(np, card, coverMode = coverScheme != null, chaptersRequest = chaptersRequest, onCollapse = onCollapse, links = links)
+        }
+    }
+    if (mode == PlayerNav.Scroll) {
+        PlayerPull(onDown = onCollapse) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalSheetsInPane provides (beside != null)) { content() }
         }
         return
     }
+    if (beside != null) {
+        // On a tablet: the series comes in beside the player (when swiping), and the book's page is
+        // where minimizing goes, so there's no swipe for it.
+        PaneSwipe(beside, series.takeIf { mode == PlayerNav.Swipes }, onUp = if (np.chapters.size > 1) ({ chaptersRequest++ }) else null, onDown = onCollapse) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalSheetsInPane provides true) { content() }
+        }
+        return
+    }
+    val swipes = mode == PlayerNav.Swipes
     PlayerSwipe(
-        onLeft = series?.let { name -> { navigator.revealSeries(name) } },
-        onRight = { navigator.revealBook(np.bookId) },
+        onLeft = if (!swipes) null else series?.let { name -> { navigator.revealSeries(name) } },
+        onRight = if (!swipes) null else ({ navigator.revealBook(np.bookId) }),
         onUp = if (np.chapters.size > 1) ({ chaptersRequest++ }) else null,
         onDown = onCollapse,
         onPeekCancelled = navigator.revealCancelled,
         onSwipedAway = navigator.playerSwipedAway,
         sideSwipe = navigator.playerSide,
-    ) {
-        MaterialTheme(colorScheme = coverScheme ?: MaterialTheme.colorScheme) {
-            PlayerContent(np, card, coverMode = coverScheme != null, chaptersRequest = chaptersRequest, onCollapse = onCollapse)
-        }
-    }
+    ) { content() }
 }
 
+/** Where the player's title, series button and (scrolling) cards lead. */
+class PlayerLinks(
+    val mode: PlayerNav,
+    val openBook: (Int) -> Unit,
+    val openSeries: (String) -> Unit,
+    val seriesName: String?,
+    val seriesNumber: String?,
+)
+
 @Composable
-private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, chaptersRequest: Int, onCollapse: () -> Unit) {
+private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, chaptersRequest: Int, onCollapse: () -> Unit, links: PlayerLinks) {
     val c = appContainer()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf<Sheet?>(null) }
@@ -303,15 +331,31 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                         RoundedCornerShape(if (compact) 16.dp else 28.dp), thumbnail = compact, titleSize = if (compact) 12.dp else 22.dp, downloadBadge = false,
                     )
                 }
+                val linked = links.mode == PlayerNav.Links
                 val titles: @Composable (Modifier) -> Unit = { m ->
                     Column(m) {
-                        Text(np.title, style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            np.chapterTitle?.takeIf { np.chapters.size > 1 } ?: np.author,
-                            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
-                            color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        // With links, the title leads to the book's page and a button under it to the series.
+                        Row(
+                            if (!linked) Modifier else Modifier.clip(RoundedCornerShape(12.dp))
+                                .clickable(onClickLabel = "Open the book's page") { links.openBook(np.bookId) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(np.title, style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    np.chapterTitle?.takeIf { np.chapters.size > 1 } ?: np.author,
+                                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                                    color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (linked) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant)
+                        }
+                        val seriesName = links.seriesName
+                        if (linked && seriesName != null && !compact) {
+                            Spacer(Modifier.height(8.dp))
+                            SeriesButton(seriesName, links.seriesNumber) { links.openSeries(seriesName) }
+                        }
                     }
                 }
                 // The text replaces the cover (and, below, its title) while reading along.
@@ -384,6 +428,7 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                     }
                 }
 
+                val layout: @Composable () -> Unit = {
                 if (split) {
                     Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                         coverOrText(Modifier.weight(0.9f).fillMaxHeight().padding(vertical = 16.dp)) {
@@ -415,6 +460,18 @@ private fun PlayerContent(np: NowPlaying, card: BookCard?, coverMode: Boolean, c
                         seekAndControls()
                     }
                 }
+                }
+                if (links.mode == PlayerNav.Scroll) {
+                    // The player fills the screen but for a strip at the bottom, where the first
+                    // card peeks out to show there's more below.
+                    val scroll = androidx.compose.foundation.rememberScrollState()
+                    val viewport = maxHeight
+                    LaunchedEffect(showText) { if (showText) scroll.animateScrollTo(0) }
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll, enabled = !showText)) {
+                        Box(Modifier.fillMaxWidth().height(viewport - 28.dp)) { layout() }
+                        PlayerCards(np, card, links, onChapters = { sheet = Sheet.Chapters })
+                    }
+                } else layout()
             }
         }
     }

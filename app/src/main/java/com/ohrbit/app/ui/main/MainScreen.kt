@@ -136,6 +136,12 @@ class Navigator(
     val swipeBackToPlayer: (fromLeft: Boolean) -> Unit = {},
     /** The player is in its own pane beside this page (tablet), never off to its side. */
     val playerBeside: Boolean = false,
+    /** The player is swiped sideways to the book's page and series (the Swipes setting), so they swipe back to it. */
+    val sideSwipes: Boolean = false,
+    /** The player's link to a book's page: back from there returns to the player. */
+    val bookFromPlayer: (Int) -> Unit = openBook,
+    /** The player's link to its series: back from there returns to the player. */
+    val seriesFromPlayer: (String) -> Unit = openSeries,
 )
 
 @Composable
@@ -159,8 +165,9 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     var playerFrom by remember { mutableStateOf(0) }
     // The page the player was last swiped away to; swiping back to the player closes it.
     var revealedEntry by remember { mutableStateOf<String?>(null) }
-    // Which side of that page the player sits on: the left of a series, the right of a book's page.
-    var revealedPlayerOnLeft by remember { mutableStateOf(false) }
+    // Where the player comes back from: the left of a series (-1), the right of a book's page (1),
+    // or below a page its link opened (0).
+    var revealedPlayerFrom by remember { mutableStateOf(1) }
     var playerSwiped by remember { mutableStateOf(false) }
     // Pages put beside a swiped player appear at once (they move with the player instead).
     var revealInstant by remember { mutableStateOf(false) }
@@ -173,6 +180,8 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     // Tablets in landscape (and, by default, phones held sideways) keep the player open in a
     // pane of its own beside the pages.
     val wide = usePlayerPane()
+    val settingsState = c.settings.settings.collectAsStateWithLifecycle()
+    val playerNav by remember { androidx.compose.runtime.derivedStateOf { settingsState.value.playerNav } }
     var besideOpen by rememberSaveable { mutableStateOf(true) }
     val strip = remember { com.ohrbit.app.ui.player.BesideStrip() }
     // A newly loaded book starts with its player open.
@@ -205,15 +214,23 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     LaunchedEffect(Unit) {
         if (!com.ohrbit.app.LocalNetwork.granted(context)) localNetworkLauncher.launch(com.ohrbit.app.LocalNetwork.PERMISSION)
     }
-    fun backToPlayer(fromLeft: Boolean = revealedPlayerOnLeft) {
+    fun backToPlayer(from: Int = revealedPlayerFrom) {
         val entry = nav.currentBackStackEntry?.id
-        showPlayer(fromLeft = fromLeft, fromRight = !fromLeft)
+        showPlayer(fromLeft = from < 0, fromRight = from > 0)
         if (entry != null && entry == revealedEntry) scope.launch {
             // Closed once the player covers it, so it's simply gone when the player leaves again.
             kotlinx.coroutines.delay(700)
             if (nav.currentBackStackEntry?.id == entry) nav.popBackStack()
             revealedEntry = null
         }
+    }
+    // A page the player's links open sits over the page under the player; back closes it and
+    // brings the player back up, as if the page had opened over the player.
+    fun openFromPlayer(route: Any) {
+        playerOpen = false
+        nav.navigate(route) { launchSingleTop = true }
+        revealedEntry = nav.currentBackStackEntry?.id
+        revealedPlayerFrom = 0
     }
     fun ensureNotifications() {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -260,11 +277,14 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
         // The page has arrived, so later navigation is back to the usual slides.
         playerSwipedAway = {
             playerSwiped = true; playerOpen = false; revealInstant = false
-            peekedEntry?.let { revealedEntry = it; revealedPlayerOnLeft = playerSide.side < 0 }; peekedEntry = null
+            peekedEntry?.let { revealedEntry = it; revealedPlayerFrom = if (playerSide.side < 0) -1 else 1 }; peekedEntry = null
             playerSide.side = 0; playerSide.offset = 0f
         },
         playerSide = playerSide,
-        swipeBackToPlayer = { fromLeft -> backToPlayer(fromLeft) },
+        swipeBackToPlayer = { fromLeft -> backToPlayer(if (fromLeft) -1 else 1) },
+        sideSwipes = playerNav == com.ohrbit.app.data.PlayerNav.Swipes,
+        bookFromPlayer = { id -> openFromPlayer(BookRoute(id)) },
+        seriesFromPlayer = { name -> openFromPlayer(SeriesRoute(name)) },
     )
     // On a tablet nothing opens over the player: pages open beside it, and the series swipe
     // goes back when another page is opened.
@@ -454,10 +474,20 @@ fun MainScreen(openPlayerRequest: Int, onSignInAgain: (String) -> Unit) {
     }
     val dockTabs = tabs.map { DockTab(it.label, it.icon, it.selectedIcon) }
     val selectedTab = tabs.indexOfFirst { tab -> destination?.hasRoute(tab.route::class) == true }.takeIf { it >= 0 }
-    fun selectTab(i: Int) = nav.navigate(tabs[i].route) {
-        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
+    fun selectTab(i: Int) {
+        // A page opened from a tab (a book, a series) belongs to that tab. Its own tab button goes
+        // back to the tab's top: switching to it would restore the stack it's already in, page included.
+        val tabRoutes = tabs.map { it.route::class }
+        val inTab = nav.currentBackStack.value.lastOrNull { e -> tabRoutes.any { e.destination.hasRoute(it) } }
+        if (inTab?.destination?.hasRoute(tabs[i].route::class) == true) {
+            nav.popBackStack(inTab.destination.id, inclusive = false)
+            return
+        }
+        nav.navigate(tabs[i].route) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
     }
 
     androidx.compose.runtime.CompositionLocalProvider(com.ohrbit.app.ui.common.LocalBookMenu provides { menuCard = it }) {

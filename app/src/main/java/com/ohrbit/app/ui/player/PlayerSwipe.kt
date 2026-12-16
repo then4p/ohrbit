@@ -27,6 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -347,6 +349,66 @@ fun PaneSwipe(
                 // Lifted most halfway between the two places, flat at either.
                 val sideways = if (p in 0f..1f) 1f - abs(p * 2f - 1f) else (if (p < 0f) -p else p - 1f) * 2f
                 val lift = (sideways + (y.value.coerceAtLeast(0f) / size.height) * 2f).coerceIn(0f, 1f)
+                val scale = 1f - 0.06f * lift
+                scaleX = scale; scaleY = scale
+                shape = RoundedCornerShape(32.dp * lift)
+                clip = lift > 0f
+            },
+            content = content,
+        )
+    }
+}
+
+/**
+ * The scrolling player's pull to minimize (the Scroll setting). The player scrolls down to the
+ * book, its series and chapters; pulled down once it's at the top, it follows the finger like the
+ * other players and minimizes past the same distance or on a flick. It takes only what the scroll
+ * leaves over, so a scroll never minimizes it partway down.
+ */
+@Composable
+fun PlayerPull(onDown: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    val scope = rememberCoroutineScope()
+    val y = remember { Animatable(0f) }
+    val down by rememberUpdatedState(onDown)
+    var height by remember { mutableFloatStateOf(1f) }
+    val connection = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                // Pulled down and now pushed back up: the player rises before the page scrolls.
+                if (y.value > 0f && available.y < 0f) {
+                    val taken = maxOf(available.y, -y.value)
+                    scope.launch { y.snapTo(y.value + taken) }
+                    return androidx.compose.ui.geometry.Offset(0f, taken)
+                }
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                // Only a finger pulls it: a fling that reaches the top just stops there.
+                if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput && available.y > 0f) {
+                    scope.launch { y.snapTo(y.value + available.y) }
+                    return androidx.compose.ui.geometry.Offset(0f, available.y)
+                }
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                if (y.value <= 0f) return androidx.compose.ui.unit.Velocity.Zero
+                if (y.value > height * 0.18f || available.y > 1500f) down()
+                else y.animateTo(0f, PlayerSwipeSpring)
+                return available
+            }
+        }
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .onSizeChanged { height = it.height.toFloat() }
+            .nestedScroll(connection)
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                translationY = y.value
+                val lift = ((y.value / size.height) * 2f).coerceIn(0f, 1f)
                 val scale = 1f - 0.06f * lift
                 scaleX = scale; scaleY = scale
                 shape = RoundedCornerShape(32.dp * lift)

@@ -44,17 +44,20 @@ class PlayerBackServerTest {
     private val app = instrumentation.targetContext.applicationContext as OhrbitApp
     private val c get() = app.container
     private var before = Provider.DEFAULT
+    private var navBefore = com.ohrbit.app.data.PlayerNav.Links
 
     @Before
     fun setUp() {
         assumeTrue("Server tests only run on an emulator", isEmulator())
         before = c.activeProvider.value
+        navBefore = c.settings.current.playerNav
     }
 
     @After
     fun tearDown() = runBlocking {
         if (!isEmulator()) return@runBlocking
         withContext(Dispatchers.Main) {
+            c.settings.update { it.copy(playerNav = navBefore) }
             c.playback.pause()
             c.switchProvider(before)
         }
@@ -90,6 +93,48 @@ class PlayerBackServerTest {
 
             assertNull("the player is still open", find("Minimize player"))
             assertNotNull("not on the Library any more", find("Search your library"))
+        } finally {
+            scenario.close()
+        }
+    }
+
+    /**
+     * Home in the dock leaves a series page the player was swiped to. Swiped to from the Home tab,
+     * the page sat on Home's own back stack, and switching to Home (which restores that stack)
+     * put it straight back, so the button did nothing.
+     */
+    @Test
+    fun homeLeavesASeriesSwipedToFromThePlayer() {
+        assumeTrue("No BookOrbit test server at $server", reachable("$server/api/v1/auth/login-options"))
+        val bookId = runBlocking(Dispatchers.Main) {
+            c.settings.update { it.copy(playerNav = com.ohrbit.app.data.PlayerNav.Swipes) }
+            if (c.sessionFor(Provider.BookOrbit)?.baseUrl?.trimEnd('/') != server.trimEnd('/') || c.sessions.needsReauthFor(Provider.BookOrbit)) {
+                c.signIn(Provider.BookOrbit, server, user, password)
+            } else c.switchProvider(Provider.BookOrbit)
+            c.api.queryBooks(BookQuery(sort = listOf(SortSpec("title", "asc")), pagination = Pagination(0, 50))).items
+                .first { it.title == "The Orbit of Echoes" }.id
+        }
+        val scenario = ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            click("Home")
+            instrumentation.runOnMainSync { c.playback.play(bookId) }
+            waitFor(20_000) { c.playback.state.value?.isLoading == false }
+            instrumentation.runOnMainSync { c.playback.pause() }
+            scenario.onActivity {
+                it.startActivity(Intent(it, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PLAYER, true).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }
+            waitFor { find("Minimize player") != null }
+            SystemClock.sleep(1_000)
+
+            // Swipe the player left, across the middle of the screen, to its series.
+            val m = app.resources.displayMetrics
+            val y = m.heightPixels / 2
+            instrumentation.uiAutomation.executeShellCommand("input swipe ${m.widthPixels * 8 / 10} $y ${m.widthPixels / 10} $y 250").close()
+            waitFor { find("SERIES") != null && find("Minimize player") == null }
+
+            click("Home")
+            SystemClock.sleep(1_500)
+            assertNull("still on the series page", find("SERIES"))
         } finally {
             scenario.close()
         }

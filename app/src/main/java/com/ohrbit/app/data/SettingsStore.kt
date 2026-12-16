@@ -43,6 +43,13 @@ enum class LandscapeLayout(val label: String, val description: String) {
     FullScreen("Full-screen player", "The player covers the screen, with its cover beside the controls"),
 }
 
+/** How the phone's full player leads to its book's page and series. Being tried out: one will stay. */
+enum class PlayerNav(val label: String, val description: String) {
+    Links("Links", "Tap the title for the book's page, the series button for the series"),
+    Scroll("Scroll", "Scroll down past the controls for the book, its series and chapters"),
+    Swipes("Swipes", "Swipe right for the book's page, left for the series"),
+}
+
 data class Settings(
     val readAhead: ReadAhead = ReadAhead.Smart,
     val streamCacheMb: Int = 500,
@@ -66,6 +73,7 @@ data class Settings(
     /** Progress lines ripple while playing or downloading. Off for a calmer look. */
     val wavyLines: Boolean = true,
     val landscapeLayout: LandscapeLayout = LandscapeLayout.PlayerPane,
+    val playerNav: PlayerNav = PlayerNav.Links,
 )
 
 /** The lengths the "Time window" seek bar can zoom in on, in minutes. */
@@ -99,6 +107,7 @@ class SettingsStore(context: Context) {
             putBoolean("open_player_on_play", next.openPlayerOnPlay)
             putBoolean("wavy_lines", next.wavyLines)
             putString("landscape_layout", next.landscapeLayout.name)
+            putString("player_nav", next.playerNav.name)
         }
         _settings.value = next
     }
@@ -123,6 +132,7 @@ class SettingsStore(context: Context) {
         openPlayerOnPlay = prefs.getBoolean("open_player_on_play", true),
         wavyLines = prefs.getBoolean("wavy_lines", true),
         landscapeLayout = enumOr(prefs.getString("landscape_layout", null), LandscapeLayout.PlayerPane),
+        playerNav = enumOr(prefs.getString("player_nav", null), PlayerNav.Links),
     )
 
     private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =

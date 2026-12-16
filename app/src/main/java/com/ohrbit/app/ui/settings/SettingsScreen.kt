@@ -5,6 +5,7 @@ package com.ohrbit.app.ui.settings
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.foundation.background
@@ -80,7 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Dialog { LibraryLayout, LandscapeLayout, SeekBar, ReadAhead, CacheSize, SkipBack, SkipForward, SignOut, ClearCache, SeekWindow, SwitchServer }
+private enum class Dialog { LibraryLayout, LandscapeLayout, SeekBar, ReadAhead, CacheSize, SkipBack, SkipForward, SignOut, ClearCache, SeekWindow, SwitchServer, PlayerNav }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -179,6 +180,7 @@ fun SettingsScreen(navigator: Navigator) {
                 trailingContent = { Switch(checked = settings.openPlayerOnPlay, onCheckedChange = null) },
                 modifier = Modifier.clickable { c.settings.update { it.copy(openPlayerOnPlay = !it.openPlayerOnPlay) } },
             ) { Text("Open player when listening") }
+            Item(Icons.Rounded.Explore, "Book and series from the player", settings.playerNav.label) { dialog = Dialog.PlayerNav }
             Item(Icons.Rounded.Replay10, "Skip back", "${settings.skipBackSec} seconds") { dialog = Dialog.SkipBack }
             Item(Icons.Rounded.Forward30, "Skip forward", "${settings.skipForwardSec} seconds") { dialog = Dialog.SkipForward }
             Item(Icons.Rounded.LinearScale, "Seek bar shows", settings.seekBarScope.label) { dialog = Dialog.SeekBar }
@@ -223,6 +225,10 @@ fun SettingsScreen(navigator: Navigator) {
         Dialog.LandscapeLayout -> Choice(
             "Landscape layout", LandscapeLayout.entries, settings.landscapeLayout, { it.label }, { it.description },
             onPick = { v -> c.settings.update { it.copy(landscapeLayout = v) } }, onDismiss = { dialog = null },
+        )
+        Dialog.PlayerNav -> Choice(
+            "Book and series from the player", com.ohrbit.app.data.PlayerNav.entries, settings.playerNav, { it.label }, { it.description },
+            onPick = { v -> c.settings.update { it.copy(playerNav = v) } }, onDismiss = { dialog = null },
         )
         Dialog.SeekBar -> Choice(
             "Seek bar shows", SeekBarScope.entries, settings.seekBarScope, { it.label }, { it.description },

@@ -217,7 +217,7 @@ fun BookScreen(
     val download = downloads[bookId]
 
     // The player sits to the right of the playing book's page: swiping left brings it back.
-    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = false, enabled = isCurrent && !navigator.playerBeside && showPlayer == null, onOpen = { navigator.swipeBackToPlayer(false) }) {
+    com.ohrbit.app.ui.player.SwipeToPlayer(playerOnLeft = false, enabled = isCurrent && navigator.sideSwipes && showPlayer == null, onOpen = { navigator.swipeBackToPlayer(false) }) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},
