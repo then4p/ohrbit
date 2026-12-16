@@ -8,7 +8,8 @@ import java.util.concurrent.Executors
 
 /**
  * Lightweight rolling diagnostic log active only in `debug` and `dev` builds ([BuildConfig.DIAG_LOGGING]).
- * Writes to logcat (`Ohrbit.<tag>`) and appends to `files/logs/ohrbit.log` (capped at 2 × 256 KB)
+ * Writes to logcat (`Ohrbit.<tag>`) and appends to `logs/ohrbit.log` in the app's external files
+ * (`adb pull /sdcard/Android/data/com.ohrbit.app/files/logs`; capped at 2 × 256 KB)
  * on a background thread so playback and progress issues can be diagnosed after the fact.
  */
 object DiagLog {
@@ -16,16 +17,19 @@ object DiagLog {
     private const val LOG_NAME = "ohrbit.log"
     private const val BACKUP_NAME = "ohrbit.log.1"
 
-    @Volatile private var dir: File? = null
+    @Volatile private var dirSource: (() -> File)? = null
+    /** Only touched on [writer]. */
+    private var dir: File? = null
     private val writer = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ohrbit-diag-log").apply { isDaemon = true }
     }
 
     val enabled: Boolean get() = BuildConfig.DIAG_LOGGING
 
-    fun init(logDir: File) {
+    /** [logDir] is looked up on the log's own thread, as finding it can touch the disk. */
+    fun init(logDir: () -> File) {
         if (!enabled) return
-        dir = logDir
+        dirSource = logDir
         i("App", "DiagLog initialized (${BuildConfig.BUILD_TYPE} ${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE})")
     }
 
@@ -43,10 +47,11 @@ object DiagLog {
     }
 
     private fun append(level: String, tag: String, message: String) {
-        val logDir = dir ?: return
+        val source = dirSource ?: return
         val line = "${Instant.now()} $level/$tag: $message\n"
         writer.execute {
             runCatching {
+                val logDir = dir ?: source().also { dir = it }
                 logDir.mkdirs()
                 val file = File(logDir, LOG_NAME)
                 if (file.exists() && file.length() + line.length > MAX_FILE_BYTES) {

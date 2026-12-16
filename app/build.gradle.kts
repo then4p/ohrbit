@@ -14,8 +14,8 @@ android {
         applicationId = "com.ohrbit.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 26
-        versionName = "0.12.0"
+        versionCode = 27
+        versionName = "0.12.1"
         buildConfigField("boolean", "DIAG_LOGGING", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -45,11 +45,12 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
-        // Debuggable build with diagnostic file/logcat logging enabled (published alongside
-        // release APKs), signed with the release key so it updates cleanly over a release install.
+        // The release with diagnostic file/logcat logging enabled (published alongside release
+        // APKs), signed with the release key so it updates cleanly over a release install. Not
+        // debuggable: a debuggable app runs mostly interpreted, which made every animation stutter.
+        // It is profileable instead (src/dev/AndroidManifest.xml), for frame stats and simpleperf.
         create("dev") {
             initWith(getByName("release"))
-            isDebuggable = true
             isMinifyEnabled = false
             isShrinkResources = false
             buildConfigField("boolean", "DIAG_LOGGING", "true")

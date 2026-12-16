@@ -1,12 +1,9 @@
 package com.ohrbit.app.ui.main
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -39,11 +36,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -56,6 +59,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -142,6 +146,11 @@ private fun DockBar(
 ) {
     val scheme = MaterialTheme.colorScheme
     val shrunk = compact && np == null
+    // One animation per tab opens and closes its label. Every frame of it is read only when
+    // laying out and drawing, so the bar isn't recomposed while it moves.
+    val reveals = remember(tabs.size) { List(tabs.size) { TabReveal(Animatable(if (selected == it) 1f else 0f)) } }
+    val spec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    reveals.forEachIndexed { i, r -> LaunchedEffect(r, selected == i) { r.open.animateTo(if (selected == i) 1f else 0f, spec) } }
     Box(
         Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
@@ -175,11 +184,11 @@ private fun DockBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                tabs.forEachIndexed { i, tab -> TabButton(tab, selected == i) { onSelect(i) } }
+                tabs.forEachIndexed { i, tab -> TabButton(tab, selected == i, reveals[i]) { onSelect(i) } }
                 if (np == null) {
                     if (!shrunk) Spacer(Modifier.weight(1f))
                 } else {
-                    NowPlayingLabel(np, onOpenPlayer, Modifier.weight(1f))
+                    NowPlayingLabel(np, onOpenPlayer, { reveals.sumOf { it.excess } }, Modifier.weight(1f))
                     PlayRing(np, onToggle, onOpenPlayer)
                 }
             }
@@ -187,33 +196,59 @@ private fun DockBar(
     }
 }
 
+/**
+ * A tab's label opening (1) or closing (0). [extent] is the room it takes when open and [shown]
+ * how much of that the tab has now, in px, as last laid out.
+ */
+private class TabReveal(val open: Animatable<Float, AnimationVector1D>) {
+    var extent = 0
+    var shown = 0
+    /** How much more room the tab has now than it will have once it settles. */
+    val excess get() = shown - (extent * open.targetValue).toInt()
+}
+
 @Composable
-private fun TabButton(tab: DockTab, selected: Boolean, onClick: () -> Unit) {
+private fun TabButton(tab: DockTab, selected: Boolean, reveal: TabReveal, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
-            .background(if (selected) scheme.secondaryContainer else Color.Transparent)
-            .clickable(onClickLabel = tab.label, onClick = onClick)
-            .semantics { contentDescription = tab.label }
-            .animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec())
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            if (selected) tab.selectedIcon else tab.icon, null,
-            tint = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
-        )
-        AnimatedVisibility(selected, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+    val pill = scheme.secondaryContainer
+    Layout(
+        content = {
+            Icon(
+                if (selected) tab.selectedIcon else tab.icon, null,
+                tint = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+            )
             Text(
                 tab.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                color = scheme.onSecondaryContainer, modifier = Modifier.padding(start = 8.dp, end = 4.dp), maxLines = 1,
+                color = scheme.onSecondaryContainer, maxLines = 1,
+                // The tab is named already; a closed label is only hidden, not gone.
+                modifier = Modifier.clearAndSetSemantics {},
             )
+        },
+        modifier = Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
+            .drawBehind { drawRect(pill, alpha = reveal.open.value.coerceIn(0f, 1f)) }
+            .clickable(onClickLabel = tab.label, onClick = onClick)
+            .semantics { contentDescription = tab.label },
+    ) { measurables, constraints ->
+        // The label is measured once at its full width and only uncovered as the pill widens,
+        // so nothing in it is laid out again while the tab opens.
+        val pad = 12.dp.roundToPx()
+        val gap = 8.dp.roundToPx()
+        val icon = measurables[0].measure(Constraints())
+        val label = measurables[1].measure(Constraints())
+        reveal.extent = gap + label.width + 4.dp.roundToPx()
+        val open = reveal.open.value
+        reveal.shown = (reveal.extent * open).toInt().coerceAtLeast(0)
+        val width = pad * 2 + icon.width + reveal.shown
+        val height = constraints.maxHeight
+        layout(width, height) {
+            icon.place(pad, (height - icon.height) / 2)
+            label.placeWithLayer(pad + icon.width + gap, (height - label.height) / 2) { alpha = open.coerceIn(0f, 1f) }
         }
     }
 }
 
 @Composable
-private fun NowPlayingLabel(np: NowPlaying, onOpenPlayer: () -> Unit, modifier: Modifier) {
+private fun NowPlayingLabel(np: NowPlaying, onOpenPlayer: () -> Unit, settling: () -> Int, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
     val sub = when {
         np.error != null -> np.error
@@ -222,7 +257,17 @@ private fun NowPlayingLabel(np: NowPlaying, onOpenPlayer: () -> Unit, modifier: 
         else -> np.author
     }
     Column(
-        modifier.clip(RoundedCornerShape(24.dp))
+        modifier
+            // While a tab's label opens or closes, the title is laid out once at the width it
+            // will end up with and kept against the play button, rather than re-fitted to every
+            // frame's width (which made it shift a letter at a time).
+            .clipToBounds()
+            .layout { m, c ->
+                val final = (c.maxWidth + settling()).coerceAtLeast(0)
+                val p = m.measure(c.copy(minWidth = final, maxWidth = final))
+                layout(c.maxWidth, p.height) { p.place(c.maxWidth - p.width, 0) }
+            }
+            .clip(RoundedCornerShape(24.dp))
             .clickable(onClickLabel = "Open player", onClick = onOpenPlayer)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.End,

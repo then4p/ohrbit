@@ -271,7 +271,8 @@ class OhrbitApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        DiagLog.init(File(filesDir, "logs"))
+        // Outside the app's private files, so adb can read it from a build that isn't debuggable.
+        DiagLog.init { File(getExternalFilesDir(null) ?: filesDir, "logs") }
         container = AppContainer(this)
     }
 
