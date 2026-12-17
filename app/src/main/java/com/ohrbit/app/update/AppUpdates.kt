@@ -145,10 +145,11 @@ class AppUpdater(
     private var lastCheck = 0L
     private var job: Job? = null
 
-    /** On app start: looks once in a while (not on every return to the app), quietly. */
+    /** Whenever the app comes to the front: looks at most once an hour ([RECHECK_MS]), quietly. */
     fun checkOnStart() {
         val now = System.currentTimeMillis()
         if (now - lastCheck < RECHECK_MS) return
+        lastCheck = now
         scope.launch { check() }
     }
 

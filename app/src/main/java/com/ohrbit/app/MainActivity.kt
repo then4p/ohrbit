@@ -30,7 +30,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             handle(intent)
-            (application as OhrbitApp).container.updates.checkOnStart()
         }
         setContent {
             AppTheme {
@@ -41,6 +40,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Every time the app comes to the front, not only when it's created: playback keeps the
+        // app running for days, so a check at creation alone would rarely run.
+        (application as OhrbitApp).container.updates.checkOnStart()
         // In the foreground the download service may be started: pick up downloads left unfinished.
         (application as OhrbitApp).container.resumePendingDownloads()
     }
