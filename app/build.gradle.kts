@@ -14,8 +14,8 @@ android {
         applicationId = "com.ohrbit.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 28
-        versionName = "0.13.0"
+        versionCode = 29
+        versionName = "0.13.1"
         buildConfigField("boolean", "DIAG_LOGGING", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
